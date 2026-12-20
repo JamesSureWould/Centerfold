@@ -63,7 +63,7 @@ export function FeedView({
           </h1>
           <p className="mt-1.5 text-sm text-zinc-400">
             {isUnsorted
-              ? 'Unattributed files in /media/_Unsorted/. Open any item in the Lightbox to reassign its Subject and Source and move it cleanly into /media/People/.'
+              ? 'Unattributed files in /data/_Unsorted/. Open any item in the Lightbox to reassign its Subject and Source and move it cleanly into /data/People/.'
               : 'Browse cached thumbnails and looping video previews across your entire library. Click any tile for keyboard-driven Lightbox inspection.'}
           </p>
         </div>
@@ -179,7 +179,7 @@ export function FeedView({
           emptyTitle={isUnsorted ? 'Unsorted queue is clear' : 'No media matches these filters'}
           emptyMessage={
             isUnsorted
-              ? 'All files under /media/_Unsorted/ have been triaged into subject folders.'
+              ? 'All files under /data/_Unsorted/ have been triaged into subject folders.'
               : 'Try clearing your active tag, search, or media type filters, or run a library scan in Settings.'
           }
         />

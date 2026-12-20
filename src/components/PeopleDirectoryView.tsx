@@ -136,7 +136,7 @@ export function PeopleDirectoryView({
           <p className="mx-auto mt-2 max-w-md text-sm text-zinc-400">
             {searchQuery || followedOnly
               ? 'Try clearing your search or switching back to All People.'
-              : 'Run a library scan in Settings to auto-create subjects from /media/People/, or add one manually.'}
+              : 'Run a library scan in Settings to auto-create subjects from /data/People/, or add one manually.'}
           </p>
         </div>
       ) : (

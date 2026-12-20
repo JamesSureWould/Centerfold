@@ -212,21 +212,21 @@ export function SubjectDrawer({
             </div>
           </div>
 
-          {/* Strict /media Paths */}
+          {/* Strict /data Paths */}
           <section className="space-y-3 border-t border-zinc-800/80 pt-6">
             <h3 className="text-sm font-semibold text-zinc-100">Strict Library Paths</h3>
             <div className="space-y-2 rounded-xl border border-zinc-800 bg-[#0B0B0E] p-4 font-mono text-xs">
               <div className="flex flex-col gap-0.5">
                 <span className="text-zinc-500">Matched Source</span>
-                <span className="break-all text-zinc-200">/media/People/{safeFolder}/&lt;Source Name&gt;/</span>
+                <span className="break-all text-zinc-200">/data/People/{safeFolder}/&lt;Source Name&gt;/</span>
               </div>
               <div className="flex flex-col gap-0.5 pt-1">
                 <span className="text-zinc-500">Unknown Source Photos</span>
-                <span className="break-all text-zinc-300">/media/People/{safeFolder}/_General/Photos/</span>
+                <span className="break-all text-zinc-300">/data/People/{safeFolder}/_General/Photos/</span>
               </div>
               <div className="flex flex-col gap-0.5 pt-1">
                 <span className="text-zinc-500">Unknown Source Videos &amp; GIFs</span>
-                <span className="break-all text-zinc-300">/media/People/{safeFolder}/_General/Clips/</span>
+                <span className="break-all text-zinc-300">/data/People/{safeFolder}/_General/Clips/</span>
               </div>
             </div>
           </section>

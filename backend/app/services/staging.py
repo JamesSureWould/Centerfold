@@ -246,7 +246,7 @@ class StagingPipeline:
         summary.staged_files = len(staged_files)
 
         self.jobs_repo.update_progress(job_id, 0, len(staged_files))
-        _log(f"Post-processing /media/_Inbox/{staging_dir.name}/: {len(staged_files)} media file(s) staged.")
+        _log(f"Post-processing /data/_Inbox/{staging_dir.name}/: {len(staged_files)} media file(s) staged.")
 
         # Resolve explicit person assignment once up front if provided
         explicit_person_id: int | None = None
@@ -434,7 +434,7 @@ class StagingPipeline:
             if cleanup_inbox:
                 self._cleanup_job_dir(staging_dir)
                 summary.inbox_cleaned = not staging_dir.exists()
-                _log(f"Cleaned staging directory /media/_Inbox/{staging_dir.name}/.")
+                _log(f"Cleaned staging directory /data/_Inbox/{staging_dir.name}/.")
 
         _log(
             f"Staging complete: {summary.imported} imported, {summary.duplicates_skipped} duplicates skipped, "

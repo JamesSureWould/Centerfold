@@ -127,7 +127,7 @@ export function ClassifierView({ rules, onRunTest }: ClassifierViewProps) {
             Stage 1 Classification Pipeline
           </h1>
           <p className="mt-2 max-w-2xl text-sm leading-relaxed text-zinc-400">
-            Dry-run staged <span className="font-mono text-zinc-300">/media/_Inbox/&lt;job_id&gt;/</span> sidecar
+            Dry-run staged <span className="font-mono text-zinc-300">/data/_Inbox/&lt;job_id&gt;/</span> sidecar
             metadata against <span className="font-mono text-zinc-300">/config/sources.yaml</span> to verify
             deterministic source attribution and final archive routing.
           </p>

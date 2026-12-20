@@ -53,10 +53,10 @@ export function ScannerView({
             Library Scanner &amp; Cached Index
           </h1>
           <p className="mt-2 text-sm leading-relaxed text-zinc-400">
-            Walks <span className="font-mono text-zinc-300">/media/People/</span>,{' '}
-            <span className="font-mono text-zinc-300">/media/Artists/</span>, and{' '}
-            <span className="font-mono text-zinc-300">/media/_Unsorted/</span> (strictly skipping{' '}
-            <span className="font-mono text-zinc-300">/media/_Inbox/</span>), hashing via SHA-256 and writing
+            Walks <span className="font-mono text-zinc-300">/data/People/</span>,{' '}
+            <span className="font-mono text-zinc-300">/data/Artists/</span>, and{' '}
+            <span className="font-mono text-zinc-300">/data/_Unsorted/</span> (strictly skipping{' '}
+            <span className="font-mono text-zinc-300">/data/_Inbox/</span>), hashing via SHA-256 and writing
             WebP thumbnails and looping hover clips into <span className="font-mono text-zinc-300">/config/cache/</span>.
           </p>
         </div>
@@ -248,7 +248,7 @@ export function ScannerView({
           <div className="rounded-2xl border border-zinc-800 bg-[#121215] px-8 py-14 text-center">
             <h3 className="font-editorial text-xl font-semibold text-white">No indexed files yet</h3>
             <p className="mx-auto mt-2 max-w-lg text-sm text-zinc-400">
-              Place sample photos or clips inside <span className="font-mono text-zinc-300">/media/People/&lt;Name&gt;/&lt;Source&gt;/</span>{' '}
+              Place sample photos or clips inside <span className="font-mono text-zinc-300">/data/People/&lt;Name&gt;/&lt;Source&gt;/</span>{' '}
               or <span className="font-mono text-zinc-300">_General/Photos/</span>, then click{' '}
               <strong className="text-zinc-200">Scan Library</strong>.
             </p>
@@ -336,7 +336,7 @@ export function ScannerView({
               <div className="min-w-0">
                 <div className="truncate text-sm font-medium text-white">{lightboxItem.filename}</div>
                 <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-xs text-zinc-400">
-                  <span>/media/{lightboxItem.relative_path}</span>
+                  <span>/data/{lightboxItem.relative_path}</span>
                   <span aria-hidden="true">·</span>
                   <span>{formatBytes(lightboxItem.file_size)}</span>
                   <span aria-hidden="true">·</span>

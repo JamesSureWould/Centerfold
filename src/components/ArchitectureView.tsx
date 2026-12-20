@@ -19,7 +19,7 @@ const PHASES = [
     title: 'Staging Downloader & Background Worker',
     status: 'Next',
     detail:
-      'SQLite-backed async worker running gallery-dl and yt-dlp exclusively into /media/_Inbox/<job_id>/ with --write-metadata, SHA-256 deduplication, Stage 1 classification, atomic moves, and live job logs.',
+      'SQLite-backed async worker running gallery-dl and yt-dlp exclusively into /data/_Inbox/<job_id>/ with --write-metadata, SHA-256 deduplication, Stage 1 classification, atomic moves, and live job logs.',
   },
   {
     num: '03',
@@ -40,7 +40,7 @@ const PHASES = [
     title: 'Stage 2/3 Classifiers & V2 Artists Expansion',
     status: 'Planned',
     detail:
-      'Optional LLM metadata parser hook, OCR/watermark detector hook, and V2 booru/illustration creator support under /media/Artists/.',
+      'Optional LLM metadata parser hook, OCR/watermark detector hook, and V2 booru/illustration creator support under /data/Artists/.',
   },
 ];
 

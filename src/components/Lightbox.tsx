@@ -403,7 +403,7 @@ export function Lightbox({
               <dl className="space-y-3 border-b border-zinc-800/80 pb-5 text-xs">
                 <div>
                   <dt className="text-zinc-500">File Path</dt>
-                  <dd className="mt-1 break-all font-mono text-zinc-200">/media/{item.relative_path}</dd>
+                  <dd className="mt-1 break-all font-mono text-zinc-200">/data/{item.relative_path}</dd>
                 </div>
 
                 <div>
@@ -511,7 +511,7 @@ export function Lightbox({
                     onChange={(e) => setMoveToUnsorted(e.target.checked)}
                     className="h-3.5 w-3.5 rounded border-zinc-700 bg-zinc-900 accent-rose-600"
                   />
-                  Move to /media/_Unsorted/
+                  Move to /data/_Unsorted/
                 </label>
 
                 {!moveToUnsorted && (

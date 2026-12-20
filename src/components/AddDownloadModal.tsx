@@ -142,7 +142,7 @@ export function AddDownloadModal({
               Add Download
             </h2>
             <p className="mt-0.5 text-xs text-zinc-400">
-              Downloads stage into <span className="font-mono text-zinc-300">/media/_Inbox/&lt;job_id&gt;/</span> with metadata sidecars enabled.
+              Downloads stage into <span className="font-mono text-zinc-300">/data/_Inbox/&lt;job_id&gt;/</span> with metadata sidecars enabled.
             </p>
           </div>
           <button

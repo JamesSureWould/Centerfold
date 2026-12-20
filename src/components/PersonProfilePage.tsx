@@ -397,7 +397,7 @@ export function PersonProfilePage({
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 font-mono text-xs text-zinc-500">
-            <span>/media/People/{person.display_name}/</span>
+            <span>/data/People/{person.display_name}/</span>
             {stashScenes?.matched && isSafeHttpUrl(stashScenes.stash_performer_url) && (
               <a
                 href={stashScenes.stash_performer_url}

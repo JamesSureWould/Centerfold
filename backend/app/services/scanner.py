@@ -191,14 +191,14 @@ class LibraryScanner:
         """Run a full incremental scan across /media/People, /media/Artists, and /media/_Unsorted."""
         summary = ScanSummary()
 
-        # First ensure any empty /media/People/<Name>/ folders still auto-create Person records
+        # First ensure any empty /data/People/<Name>/ folders still auto-create Person records
         if self.storage.people_dir.exists():
             for child in sorted(self.storage.people_dir.iterdir()):
                 if child.is_dir() and not child.name.startswith("."):
                     _, created = self.people_repo.get_or_create_by_name(child.name)
                     if created:
                         summary.people_created += 1
-                        self._log(job_id, f"Auto-created subject '{child.name}' from /media/People/")
+                        self._log(job_id, f"Auto-created subject '{child.name}' from /data/People/")
 
         candidates = self._discover_candidate_files()
         total = len(candidates)
@@ -207,7 +207,7 @@ class LibraryScanner:
             self.jobs_repo.mark_running(job_id, total=total)
         self._log(
             job_id,
-            f"Scanning /media (People, Artists, _Unsorted; skipping _Inbox) — {total} media file(s) found.",
+            f"Scanning /data (People, Artists, _Unsorted; skipping _Inbox) — {total} media file(s) found.",
         )
 
         seen_paths: set[str] = set()

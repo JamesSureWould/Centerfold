@@ -25,10 +25,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PGID=1000 \
     TZ=UTC \
     CONFIG_DIR=/config \
-    MEDIA_DIR=/media \
+    MEDIA_DIR=/data \
     STATIC_DIR=/app/static \
     HOST=0.0.0.0 \
-    PORT=8000 \
+    PORT=8008 \
     CENTERFOLD_LOG_LEVEL=INFO
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -52,14 +52,14 @@ COPY --from=frontend-builder /frontend/dist /app/static
 COPY docker-entrypoint.sh /docker-entrypoint.sh
 
 RUN chmod +x /docker-entrypoint.sh \
-    && mkdir -p /config /media
+    && mkdir -p /config /data
 
-VOLUME ["/config", "/media"]
+VOLUME ["/config", "/data"]
 
-EXPOSE 8000
+EXPOSE 8008
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD curl -fsS "http://127.0.0.1:${PORT}/api/v1/health" || exit 1
 
 ENTRYPOINT ["/docker-entrypoint.sh"]
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--proxy-headers"]
+CMD ["sh", "-c", "exec uvicorn app.main:app --host \"${HOST:-0.0.0.0}\" --port \"${PORT:-8008}\" --proxy-headers"]

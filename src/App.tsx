@@ -1179,7 +1179,7 @@ export default function App() {
           {
             id: 1,
             level: 'INFO',
-            message: `Preview mode: staged into /media/_Inbox/${jobId}/ via ${resolvedTool} (--write-metadata${cookiesStatus.exists ? ', --cookies /config/cookies.txt' : ''}).`,
+            message: `Preview mode: staged into /data/_Inbox/${jobId}/ via ${resolvedTool} (--write-metadata${cookiesStatus.exists ? ', --cookies /config/cookies.txt' : ''}).`,
             created_at: now,
           },
           {
@@ -1602,7 +1602,7 @@ export default function App() {
       person: resultPerson,
       created,
       merged,
-      folder_path: `/media/People/${resultPerson.display_name}`,
+      folder_path: `/data/People/${resultPerson.display_name}`,
       avatar_imported: Boolean(card.thumbnail_url),
       queued_jobs: queuedJobs,
     };

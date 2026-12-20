@@ -568,11 +568,11 @@ export function buildFallbackLayout(people: Person[], mediaCount = 0): SystemLay
         logs: '/config/logs',
       },
       media: {
-        root: '/media',
-        people: '/media/People',
-        artists: '/media/Artists',
-        unsorted: '/media/_Unsorted',
-        inbox: '/media/_Inbox',
+        root: '/data',
+        people: '/data/People',
+        artists: '/data/Artists',
+        unsorted: '/data/_Unsorted',
+        inbox: '/data/_Inbox',
       },
     },
     classifier_stages: ['stage1_rules', 'stage2_llm', 'stage3_ocr'],
@@ -749,7 +749,7 @@ export function runLocalStage1Classifier(
     clean_filename: cleanFilename,
     media_kind: kind,
     destination_relative_path: relPath,
-    destination_absolute_path: `/media/${relPath}`,
+    destination_absolute_path: `/data/${relPath}`,
   };
 }
 
@@ -891,13 +891,13 @@ export const INITIAL_PREVIEW_DOWNLOAD_JOBS: JobRecord[] = [
       {
         id: 1,
         level: 'INFO',
-        message: 'Starting gallery-dl into /media/_Inbox/download-a91f4c8201e4/ (cookies=enabled, metadata=enabled).',
+        message: 'Starting gallery-dl into /data/_Inbox/download-a91f4c8201e4/ (cookies=enabled, metadata=enabled).',
         created_at: '2026-12-20T08:40:01Z',
       },
       {
         id: 2,
         level: 'INFO',
-        message: '[gallery-dl] /media/_Inbox/download-a91f4c8201e4/instagram_349201_01.jpg',
+        message: '[gallery-dl] /data/_Inbox/download-a91f4c8201e4/instagram_349201_01.jpg',
         created_at: '2026-12-20T08:40:05Z',
       },
       {
@@ -909,7 +909,7 @@ export const INITIAL_PREVIEW_DOWNLOAD_JOBS: JobRecord[] = [
       {
         id: 4,
         level: 'INFO',
-        message: 'Cleaned staging directory /media/_Inbox/download-a91f4c8201e4/.',
+        message: 'Cleaned staging directory /data/_Inbox/download-a91f4c8201e4/.',
         created_at: '2026-12-20T08:40:14Z',
       },
     ],
@@ -1156,8 +1156,8 @@ export function buildPreviewDiscoverProfile(card: DiscoverCard): DiscoverProfile
     bio: card.post_title
       ? `Discovered via r/${card.subreddit ?? 'portraits'} ("${card.post_title}") and resolved against ${
           (card.resolved_provider ?? card.provider).toUpperCase()
-        }. Following creates /media/People/${card.display_name}/ and saves aliases, portrait, and external IDs.`
-      : `${card.display_name} — ${card.summary ?? 'Indexed subject profile'}. Following creates /media/People/${card.display_name}/, imports the portrait into _General/Photos, and stores all linked external IDs.`,
+        }. Following creates /data/People/${card.display_name}/ and saves aliases, portrait, and external IDs.`
+      : `${card.display_name} — ${card.summary ?? 'Indexed subject profile'}. Following creates /data/People/${card.display_name}/, imports the portrait into _General/Photos, and stores all linked external IDs.`,
     birthdate: card.provider === 'tmdb' ? '1992-06-14' : '1996-03-22',
     country: card.country,
     avatar_url: card.thumbnail_url,

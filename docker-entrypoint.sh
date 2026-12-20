@@ -4,7 +4,7 @@ set -euo pipefail
 PUID="${PUID:-1000}"
 PGID="${PGID:-1000}"
 CONFIG_DIR="${CONFIG_DIR:-/config}"
-MEDIA_DIR="${MEDIA_DIR:-/media}"
+MEDIA_DIR="${MEDIA_DIR:-/data}"
 
 if ! [[ "${PUID}" =~ ^[0-9]+$ ]] || ! [[ "${PGID}" =~ ^[0-9]+$ ]]; then
   echo "[centerfold] ERROR: PUID and PGID must be positive integers (got PUID=${PUID}, PGID=${PGID})." >&2
@@ -32,7 +32,7 @@ if [ "$(id -u)" -eq 0 ]; then
     "${CONFIG_DIR}/cache/previews" \
     "${CONFIG_DIR}/logs"
 
-  # Bootstrap strict top-level /media layout without recursive chown over existing libraries
+  # Bootstrap strict top-level /data layout without recursive chown over existing libraries
   mkdir -p \
     "${MEDIA_DIR}/People" \
     "${MEDIA_DIR}/Artists" \

@@ -349,7 +349,7 @@ class ProvidersAndDiscoveryTest(unittest.TestCase):
                 self.assertTrue(follow_res["created"])
                 self.assertFalse(follow_res["merged"])
                 self.assertTrue(follow_res["avatar_imported"])
-                self.assertEqual(follow_res["folder_path"], "/media/People/Monica Bellucci")
+                self.assertEqual(follow_res["folder_path"], "/data/People/Monica Bellucci")
                 self.assertTrue((storage.people_dir / "Monica Bellucci").is_dir())
 
                 person = follow_res["person"]

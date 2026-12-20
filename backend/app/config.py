@@ -20,10 +20,10 @@ class Settings(BaseSettings):
     app_name: str = "Centerfold"
     app_version: str = "0.4.0-phase4"
     config_dir: Path = Field(default=Path("/config"), alias="CONFIG_DIR")
-    media_dir: Path = Field(default=Path("/media"), alias="MEDIA_DIR")
+    media_dir: Path = Field(default=Path("/data"), alias="MEDIA_DIR")
     static_dir: Path = Field(default=Path("/app/static"), alias="STATIC_DIR")
     host: str = Field(default="0.0.0.0", alias="HOST")
-    port: int = Field(default=8000, alias="PORT")
+    port: int = Field(default=8008, alias="PORT")
     log_level: str = Field(default="INFO", alias="CENTERFOLD_LOG_LEVEL")
     thumbnail_max_dim: int = Field(default=640, alias="THUMBNAIL_MAX_DIM")
     preview_duration_sec: int = Field(default=4, alias="PREVIEW_DURATION_SEC")

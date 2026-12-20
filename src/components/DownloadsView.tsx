@@ -124,7 +124,7 @@ export function DownloadsView({
           </h1>
           <p className="mt-2 text-sm text-zinc-400">
             SQLite-backed staging queue routing URLs through gallery-dl and yt-dlp into{' '}
-            <span className="font-mono text-zinc-300">/media/_Inbox/</span>, deduplicating by SHA-256, and auto-sorting via{' '}
+            <span className="font-mono text-zinc-300">/data/_Inbox/</span>, deduplicating by SHA-256, and auto-sorting via{' '}
             <button
               type="button"
               onClick={onOpenSourcesSettings}

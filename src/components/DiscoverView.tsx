@@ -218,7 +218,7 @@ export function DiscoverView({
           <p className="mt-1.5 text-sm text-zinc-400">
             Browse trending subjects across TMDB, Babepedia, StashDB, and curated Reddit visual
             feeds, or search all enabled providers to follow directly into{' '}
-            <span className="font-mono text-zinc-300">/media/People/</span>.
+            <span className="font-mono text-zinc-300">/data/People/</span>.
           </p>
         </div>
 

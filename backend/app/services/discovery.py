@@ -444,7 +444,7 @@ class DiscoveryService:
                     pass
             merged = True
 
-        # Always create /media/People/<Person Name>/ folder on disk
+        # Always create /data/People/<Person Name>/ folder on disk
         safe_person_folder = sanitize_path_segment(person["display_name"], fallback="Unknown Person")
         person_dir = safe_resolve(self.storage.people_dir, safe_person_folder)
         person_dir.mkdir(parents=True, exist_ok=True)
@@ -486,7 +486,7 @@ class DiscoveryService:
             "person": person,
             "created": created,
             "merged": merged,
-            "folder_path": f"/media/{folder_rel}",
+            "folder_path": f"/data/{folder_rel}",
             "avatar_imported": avatar_imported,
             "queued_jobs": queued_jobs,
         }

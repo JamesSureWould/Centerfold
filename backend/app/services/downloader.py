@@ -211,7 +211,7 @@ class DownloadRunner:
         cmd[0] = binary
 
         _emit(
-            f"Starting {tool} into /media/_Inbox/{staging_dir.name}/ "
+            f"Starting {tool} into /data/_Inbox/{staging_dir.name}/ "
             f"(cookies={'enabled' if used_cookies else 'none'}, metadata=enabled).",
             "INFO",
         )
