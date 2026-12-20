@@ -6,7 +6,7 @@ FROM node:22-slim AS frontend-builder
 WORKDIR /frontend
 
 COPY package.json ./
-RUN npm install --no-audit --no-fund
+RUN npm install --no-audit --no-fund --legacy-peer-deps
 
 COPY index.html tsconfig.json vite.config.ts ./
 COPY src ./src
