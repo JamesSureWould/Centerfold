@@ -6,7 +6,7 @@ import importlib.util
 import shutil
 from typing import Any, Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request, status
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
 from fastapi.responses import StreamingResponse
 
 from app.api.schemas import (
@@ -375,13 +375,19 @@ async def update_person(person_id: int, payload: PersonUpdate, request: Request)
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
-@router.delete("/people/{person_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_person(person_id: int, request: Request) -> None:
+@router.delete(
+    "/people/{person_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    response_model=None,
+)
+async def delete_person(person_id: int, request: Request) -> Response:
     people_repo: PeopleRepository = _state(request).people_repo
     try:
         people_repo.delete_person(person_id)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post("/people/{person_id}/aliases", response_model=PersonOut, status_code=status.HTTP_201_CREATED)
@@ -567,7 +573,7 @@ async def delete_media(
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
 
-@router.get("/media/{media_id}/stream")
+@router.get("/media/{media_id}/stream", response_class=StreamingResponse, response_model=None)
 async def stream_media(media_id: int, request: Request) -> StreamingResponse:
     """Stream an original /media asset with HTTP 206 Partial Content Range support."""
     st = _state(request)
@@ -590,7 +596,7 @@ async def stream_media(media_id: int, request: Request) -> StreamingResponse:
     )
 
 
-@router.get("/cache/{cache_path:path}")
+@router.get("/cache/{cache_path:path}", response_class=StreamingResponse, response_model=None)
 async def serve_cache_asset(cache_path: str, request: Request) -> StreamingResponse:
     """Serve cached WebP thumbnails and looping hover previews strictly from /config/cache/ with Range support."""
     storage: StorageManager = _state(request).storage
@@ -925,7 +931,11 @@ async def get_person_stash_scenes(
     return await stash.get_person_scenes(person, people_repo, page=page, per_page=per_page)
 
 
-@router.get("/integrations/stash/media/{scene_id}/{asset}")
+@router.get(
+    "/integrations/stash/media/{scene_id}/{asset}",
+    response_class=StreamingResponse,
+    response_model=None,
+)
 async def proxy_stash_scene_media(
     scene_id: str,
     asset: Literal["screenshot", "preview", "stream"],

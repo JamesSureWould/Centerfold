@@ -171,7 +171,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     static_dir = cfg.static_dir.resolve()
     index_html = static_dir / "index.html"
 
-    @application.get("/{full_path:path}", include_in_schema=False)
+    @application.get(
+        "/{full_path:path}",
+        include_in_schema=False,
+        response_class=FileResponse,
+        response_model=None,
+    )
     async def serve_spa(full_path: str) -> FileResponse:
         if full_path.startswith("api/"):
             raise HTTPException(status_code=404, detail="API endpoint not found.")
