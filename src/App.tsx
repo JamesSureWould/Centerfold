@@ -1,0 +1,2309 @@
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  Compass,
+  Download,
+  Inbox,
+  LayoutGrid,
+  Menu,
+  Settings,
+  Users,
+  X,
+} from 'lucide-react';
+import { AddDownloadModal } from './components/AddDownloadModal';
+import { AddSubjectModal } from './components/AddSubjectModal';
+import { ArchitectureView } from './components/ArchitectureView';
+import { ClassifierView } from './components/ClassifierView';
+import { CookiesSettingsView } from './components/CookiesSettingsView';
+import { DiscoverView } from './components/DiscoverView';
+import { DownloadsView } from './components/DownloadsView';
+import { FeedView, type FeedScope } from './components/FeedView';
+import { IntegrationsSettingsView } from './components/IntegrationsSettingsView';
+import { Lightbox } from './components/Lightbox';
+import { PeopleDirectoryView } from './components/PeopleDirectoryView';
+import { PersonProfilePage } from './components/PersonProfilePage';
+import { ProvidersSettingsView } from './components/ProvidersSettingsView';
+import { ScannerView } from './components/ScannerView';
+import { SourcesYamlEditorView } from './components/SourcesYamlEditorView';
+import { SubjectDrawer } from './components/SubjectDrawer';
+import { centerfoldApi } from './lib/api';
+import {
+  buildFallbackLayout,
+  buildPreviewDiscoverProfile,
+  buildPreviewStashScenes,
+  buildPreviewWhisparrStatus,
+  DEFAULT_SOURCE_RULES,
+  DEFAULT_SOURCES_YAML_TEXT,
+  FALLBACK_HEALTH,
+  INITIAL_PREVIEW_DISCOVER_CARDS,
+  INITIAL_PREVIEW_DOWNLOAD_JOBS,
+  INITIAL_PREVIEW_INTEGRATIONS_CONFIG,
+  INITIAL_PREVIEW_MEDIA,
+  INITIAL_PREVIEW_PEOPLE,
+  INITIAL_PREVIEW_PROVIDERS_CONFIG,
+  runLocalStage1Classifier,
+} from './lib/sampleData';
+import type {
+  ClassifierTestRequest,
+  ClassifierTestResponse,
+  CookiesStatusResponse,
+  DiscoverCard,
+  DiscoverCategory,
+  DiscoverFollowResponse,
+  DiscoverProfilePreview,
+  DownloadBatchPayload,
+  HealthResponse,
+  IntegrationsConfigResponse,
+  IntegrationsConfigUpdatePayload,
+  IntegrationTestRequest,
+  IntegrationTestResponse,
+  JobRecord,
+  MediaItem,
+  MediaReassignPayload,
+  MediaTypeFilter,
+  PeopleSortField,
+  Person,
+  ProviderMeta,
+  ProvidersConfigResponse,
+  ProvidersConfigUpdatePayload,
+  SortDirection,
+  SourceBucket,
+  SourceRule,
+  SourcesYamlValidationResponse,
+  StashPersonScenesResponse,
+  SystemLayoutResponse,
+  TagCount,
+  WhisparrActionResponse,
+  WhisparrPerformerStatusResponse,
+} from './types/centerfold';
+
+type PrimarySection = 'feed' | 'people' | 'discover' | 'downloads' | 'unsorted' | 'settings';
+type SettingsSubTab =
+  | 'providers'
+  | 'integrations'
+  | 'scanner'
+  | 'classifier'
+  | 'sources_yaml'
+  | 'cookies'
+  | 'architecture';
+
+function seededShuffle<T>(arr: T[], seed: number): T[] {
+  const copy = [...arr];
+  let s = seed % 2147483647;
+  if (s <= 0) s += 2147483646;
+  for (let i = copy.length - 1; i > 0; i--) {
+    s = (s * 16807) % 2147483647;
+    const j = s % (i + 1);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+export default function App() {
+  const [section, setSection] = useState<PrimarySection>('feed');
+  const [settingsTab, setSettingsTab] = useState<SettingsSubTab>('scanner');
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+
+  // Backend connectivity & system state
+  const [backendConnected, setBackendConnected] = useState(false);
+  const [health, setHealth] = useState<HealthResponse>(FALLBACK_HEALTH);
+  const [layout, setLayout] = useState<SystemLayoutResponse>(() =>
+    buildFallbackLayout(INITIAL_PREVIEW_PEOPLE, INITIAL_PREVIEW_MEDIA.length),
+  );
+  const [rules, setRules] = useState<SourceRule[]>(DEFAULT_SOURCE_RULES);
+
+  // Local preview stores (used seamlessly when running Vite without FastAPI)
+  const [localPeople, setLocalPeople] = useState<Person[]>(INITIAL_PREVIEW_PEOPLE);
+  const [localMedia, setLocalMedia] = useState<MediaItem[]>(INITIAL_PREVIEW_MEDIA);
+
+  // Backend-fetched directories & feeds
+  const [allPeopleOptions, setAllPeopleOptions] = useState<Person[]>(INITIAL_PREVIEW_PEOPLE);
+  const [peoplePageData, setPeoplePageData] = useState<{
+    items: Person[];
+    total: number;
+    page: number;
+    totalPages: number;
+  }>({
+    items: INITIAL_PREVIEW_PEOPLE,
+    total: INITIAL_PREVIEW_PEOPLE.length,
+    page: 1,
+    totalPages: 1,
+  });
+  const [peopleLoading, setPeopleLoading] = useState(true);
+
+  // People directory filters
+  const [peopleSearch, setPeopleSearch] = useState('');
+  const [peopleFollowedOnly, setPeopleFollowedOnly] = useState(false);
+  const [peopleSortBy, setPeopleSortBy] = useState<PeopleSortField>('name');
+  const [peopleSortDir, setPeopleSortDir] = useState<SortDirection>('asc');
+  const [peoplePage, setPeoplePage] = useState(1);
+
+  // Selected Person Profile page state
+  const [activePersonId, setActivePersonId] = useState<number | null>(null);
+  const [profilePerson, setProfilePerson] = useState<Person | null>(null);
+  const [profileSources, setProfileSources] = useState<SourceBucket[]>([]);
+  const [profileMedia, setProfileMedia] = useState<MediaItem[]>([]);
+  const [profileMediaTotal, setProfileMediaTotal] = useState(0);
+  const [profileMediaPage, setProfileMediaPage] = useState(1);
+  const [profileMediaTotalPages, setProfileMediaTotalPages] = useState(1);
+  const [profileSourceFilter, setProfileSourceFilter] = useState<string>('All');
+  const [profileMediaType, setProfileMediaType] = useState<MediaTypeFilter>('all');
+  const [profileLoading, setProfileLoading] = useState(false);
+
+  // Feed & Unsorted state
+  const [feedScope, setFeedScope] = useState<FeedScope>('all');
+  const [feedMediaType, setFeedMediaType] = useState<MediaTypeFilter>('all');
+  const [feedTag, setFeedTag] = useState('');
+  const [feedSearch, setFeedSearch] = useState('');
+  const [feedShuffleSeed, setFeedShuffleSeed] = useState<number | null>(null);
+  const [feedPage, setFeedPage] = useState(1);
+  const [feedItems, setFeedItems] = useState<MediaItem[]>(INITIAL_PREVIEW_MEDIA);
+  const [feedTotal, setFeedTotal] = useState(INITIAL_PREVIEW_MEDIA.length);
+  const [feedTotalPages, setFeedTotalPages] = useState(1);
+  const [feedLoading, setFeedLoading] = useState(true);
+  const [tags, setTags] = useState<TagCount[]>([]);
+
+  // Scanner & Background Worker state
+  const [activeJob, setActiveJob] = useState<JobRecord | null>(null);
+  const [recentJobs, setRecentJobs] = useState<JobRecord[]>([]);
+  const [scanning, setScanning] = useState(false);
+
+  // Phase 3: Download Queue & Config state
+  const [downloadJobs, setDownloadJobs] = useState<JobRecord[]>(INITIAL_PREVIEW_DOWNLOAD_JOBS);
+  const [expandedJobLogs, setExpandedJobLogs] = useState<Record<string, JobRecord>>({});
+  const [downloadsLoading, setDownloadsLoading] = useState(false);
+  const [addDownloadOpen, setAddDownloadOpen] = useState(false);
+  const [sourcesYamlPath, setSourcesYamlPath] = useState('/config/sources.yaml');
+  const [sourcesYamlContent, setSourcesYamlContent] = useState(DEFAULT_SOURCES_YAML_TEXT);
+  const [cookiesStatus, setCookiesStatus] = useState<CookiesStatusResponse>({
+    exists: false,
+    path: '/config/cookies.txt',
+    size_bytes: 0,
+    cookie_count: 0,
+    domain_count: 0,
+    domains: [],
+    modified_at: null,
+  });
+
+  // Phase 4: MetadataProviders & Discover Tab state
+  const [providersConfig, setProvidersConfig] = useState<ProvidersConfigResponse>(
+    INITIAL_PREVIEW_PROVIDERS_CONFIG,
+  );
+  const [discoverCards, setDiscoverCards] = useState<DiscoverCard[]>(INITIAL_PREVIEW_DISCOVER_CARDS);
+  const [discoverCategory, setDiscoverCategory] = useState<DiscoverCategory>('all');
+  const [discoverPage, setDiscoverPage] = useState(1);
+  const [discoverHideFollowed, setDiscoverHideFollowed] = useState(false);
+  const [discoverSearchQuery, setDiscoverSearchQuery] = useState('');
+  const [discoverLoading, setDiscoverLoading] = useState(false);
+  const [discoverWarnings, setDiscoverWarnings] = useState<string[]>([]);
+  const [discoverProviders, setDiscoverProviders] = useState<ProviderMeta[]>([
+    {
+      provider_key: 'tmdb',
+      display_name: 'TMDB (Celebs & Models)',
+      category: 'celebs',
+      enabled: true,
+      configured: true,
+      supports_trending: true,
+    },
+    {
+      provider_key: 'babepedia',
+      display_name: 'Babepedia (Models & Glamour)',
+      category: 'models',
+      enabled: true,
+      configured: true,
+      supports_trending: true,
+    },
+    {
+      provider_key: 'stashdb',
+      display_name: 'StashDB (Adult)',
+      category: 'adult',
+      enabled: true,
+      configured: true,
+      supports_trending: true,
+    },
+    {
+      provider_key: 'reddit',
+      display_name: 'Reddit Visual Feed',
+      category: 'reddit',
+      enabled: true,
+      configured: true,
+      supports_trending: true,
+    },
+  ]);
+
+  // External Integrations (Stash & Whisparr) state
+  const [integrationsConfig, setIntegrationsConfig] = useState<IntegrationsConfigResponse>(
+    INITIAL_PREVIEW_INTEGRATIONS_CONFIG,
+  );
+  const [profileStashScenes, setProfileStashScenes] = useState<StashPersonScenesResponse | null>(null);
+  const [profileStashPage, setProfileStashPage] = useState(1);
+  const [profileStashLoading, setProfileStashLoading] = useState(false);
+  const [profileWhisparrStatus, setProfileWhisparrStatus] =
+    useState<WhisparrPerformerStatusResponse | null>(null);
+  const [profileWhisparrLoading, setProfileWhisparrLoading] = useState(false);
+  const [previewWhisparrOverrides, setPreviewWhisparrOverrides] = useState<
+    Record<number, 'monitored' | 'unmonitored'>
+  >({});
+
+  // Modals, Drawers & Lightbox
+  const [identityDrawerPersonId, setIdentityDrawerPersonId] = useState<number | null>(null);
+  const [addModalOpen, setAddModalOpen] = useState(false);
+  const [lightboxItems, setLightboxItems] = useState<MediaItem[]>([]);
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  // ---------------------------------------------------------------------------
+  // Initial system probe
+  // ---------------------------------------------------------------------------
+  const probeSystem = useCallback(async () => {
+    try {
+      const [h, lay, sourcesRaw, scanJobs, dlJobs, peopleOpts, tagList, cookiesInfo, provCfg, intCfg] =
+        await Promise.all([
+          centerfoldApi.health(),
+          centerfoldApi.layout(),
+          centerfoldApi.getSourcesYamlRaw(),
+          centerfoldApi.listJobs({ limit: 15, jobType: 'scan' }),
+          centerfoldApi.listJobs({ limit: 50, jobType: 'download' }),
+          centerfoldApi.listPeople({ page: 1, pageSize: 200, sortBy: 'name', sortDir: 'asc' }),
+          centerfoldApi.listTags(),
+          centerfoldApi.getCookiesStatus(),
+          centerfoldApi.getProvidersConfig(),
+          centerfoldApi.getIntegrationsConfig(),
+        ]);
+      setHealth(h);
+      setLayout(lay);
+      setRules(sourcesRaw.rules);
+      setSourcesYamlPath(sourcesRaw.path);
+      setSourcesYamlContent(sourcesRaw.content);
+      setRecentJobs(scanJobs);
+      setDownloadJobs(dlJobs);
+      setAllPeopleOptions(peopleOpts.items);
+      setTags(tagList);
+      setCookiesStatus(cookiesInfo);
+      setProvidersConfig(provCfg);
+      setIntegrationsConfig(intCfg);
+      setBackendConnected(true);
+    } catch {
+      setBackendConnected(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void probeSystem();
+  }, [probeSystem]);
+
+  // ---------------------------------------------------------------------------
+  // Sync local preview tags & layout when standalone
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    if (backendConnected) return;
+    setAllPeopleOptions(localPeople);
+    setLayout(buildFallbackLayout(localPeople, localMedia.length));
+    const tagMap = new Map<string, number>();
+    for (const item of localMedia) {
+      for (const t of item.tags) {
+        tagMap.set(t, (tagMap.get(t) ?? 0) + 1);
+      }
+    }
+    setTags(
+      Array.from(tagMap.entries())
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .map(([name, count], idx) => ({ id: idx + 1, name, slug: name, count })),
+    );
+  }, [backendConnected, localPeople, localMedia]);
+
+  // ---------------------------------------------------------------------------
+  // Load Paginated People Directory
+  // ---------------------------------------------------------------------------
+  const loadPeople = useCallback(async () => {
+    setPeopleLoading(true);
+    if (backendConnected) {
+      try {
+        const res = await centerfoldApi.listPeople({
+          q: peopleSearch || undefined,
+          followedOnly: peopleFollowedOnly,
+          sortBy: peopleSortBy,
+          sortDir: peopleSortDir,
+          page: peoplePage,
+          pageSize: 24,
+        });
+        setPeoplePageData({
+          items: res.items,
+          total: res.total,
+          page: res.page,
+          totalPages: res.total_pages,
+        });
+      } finally {
+        setPeopleLoading(false);
+      }
+      return;
+    }
+
+    const q = peopleSearch.trim().toLowerCase();
+    const filtered = localPeople.filter((p) => {
+      if (peopleFollowedOnly && !p.is_followed) return false;
+      if (!q) return true;
+      return (
+        p.display_name.toLowerCase().includes(q) ||
+        p.aliases.some((a) => a.alias.toLowerCase().includes(q)) ||
+        p.external_ids.some((e) => e.external_id.toLowerCase().includes(q))
+      );
+    });
+    const sorted = [...filtered].sort((a, b) => {
+      let cmp = 0;
+      if (peopleSortBy === 'media_count') {
+        cmp = a.media_counts.total - b.media_counts.total;
+      } else if (peopleSortBy === 'updated_at') {
+        cmp = a.updated_at.localeCompare(b.updated_at);
+      } else {
+        cmp = a.sort_name.localeCompare(b.sort_name);
+      }
+      return peopleSortDir === 'desc' ? -cmp : cmp;
+    });
+    setPeoplePageData({
+      items: sorted,
+      total: sorted.length,
+      page: 1,
+      totalPages: 1,
+    });
+    setPeopleLoading(false);
+  }, [
+    backendConnected,
+    localPeople,
+    peopleSearch,
+    peopleFollowedOnly,
+    peopleSortBy,
+    peopleSortDir,
+    peoplePage,
+  ]);
+
+  useEffect(() => {
+    void loadPeople();
+  }, [loadPeople]);
+
+  // ---------------------------------------------------------------------------
+  // Load Global Feed / Unsorted View
+  // ---------------------------------------------------------------------------
+  const loadFeed = useCallback(async () => {
+    const isUnsortedView = section === 'unsorted';
+    const effectiveSection = isUnsortedView
+      ? 'unsorted'
+      : feedScope === 'artists'
+        ? 'artists'
+        : feedScope === 'unsorted'
+          ? 'unsorted'
+          : null;
+    const effectiveFavorites = !isUnsortedView && feedScope === 'favorites';
+
+    setFeedLoading(true);
+    if (backendConnected) {
+      try {
+        const res = await centerfoldApi.listMedia({
+          section: effectiveSection,
+          mediaType: feedMediaType,
+          favoritesOnly: effectiveFavorites,
+          tag: isUnsortedView ? null : feedTag || null,
+          q: feedSearch || null,
+          shuffle: feedShuffleSeed !== null,
+          seed: feedShuffleSeed,
+          page: feedPage,
+          pageSize: 48,
+        });
+        setFeedItems(res.items);
+        setFeedTotal(res.total);
+        setFeedTotalPages(res.total_pages);
+      } finally {
+        setFeedLoading(false);
+      }
+      return;
+    }
+
+    const q = feedSearch.trim().toLowerCase();
+    let filtered = localMedia.filter((item) => {
+      if (effectiveSection && item.library_section !== effectiveSection) return false;
+      if (effectiveFavorites && !item.is_favorite) return false;
+      if (feedMediaType === 'photos' && item.media_type !== 'image') return false;
+      if (feedMediaType === 'clips' && item.media_type === 'image') return false;
+      if (!isUnsortedView && feedTag && !item.tags.includes(feedTag)) return false;
+      if (q) {
+        const hay = `${item.filename} ${item.person_name ?? ''} ${item.artist_name ?? ''} ${item.source_name ?? ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+
+    if (feedShuffleSeed !== null) {
+      filtered = seededShuffle(filtered, feedShuffleSeed);
+    } else {
+      filtered = [...filtered].sort((a, b) => b.created_at.localeCompare(a.created_at));
+    }
+
+    setFeedItems(filtered);
+    setFeedTotal(filtered.length);
+    setFeedTotalPages(1);
+    setFeedLoading(false);
+  }, [
+    backendConnected,
+    localMedia,
+    section,
+    feedScope,
+    feedMediaType,
+    feedTag,
+    feedSearch,
+    feedShuffleSeed,
+    feedPage,
+  ]);
+
+  useEffect(() => {
+    void loadFeed();
+  }, [loadFeed]);
+
+  // ---------------------------------------------------------------------------
+  // Load Active Person Profile
+  // ---------------------------------------------------------------------------
+  const loadPersonProfile = useCallback(async () => {
+    if (activePersonId === null) {
+      setProfilePerson(null);
+      return;
+    }
+    const effectiveSource =
+      profileSourceFilter === '__stash_scenes__' ? 'All' : profileSourceFilter;
+
+    setProfileLoading(true);
+    if (backendConnected) {
+      try {
+        const res = await centerfoldApi.getPersonProfile(activePersonId, {
+          source: effectiveSource,
+          mediaType: profileMediaType,
+          page: profileMediaPage,
+          pageSize: 48,
+        });
+        setProfilePerson(res.person);
+        setProfileSources(res.sources);
+        setProfileMedia(res.media.items);
+        setProfileMediaTotal(res.media.total);
+        setProfileMediaTotalPages(res.media.total_pages);
+      } catch {
+        setActivePersonId(null);
+      } finally {
+        setProfileLoading(false);
+      }
+      return;
+    }
+
+    const found = localPeople.find((p) => p.id === activePersonId) ?? null;
+    if (!found) {
+      setActivePersonId(null);
+      setProfileLoading(false);
+      return;
+    }
+
+    const allForPerson = localMedia.filter((m) => m.person_id === activePersonId);
+    const sourceCounts = new Map<string, number>();
+    for (const item of allForPerson) {
+      const src = item.source_name || '_General';
+      sourceCounts.set(src, (sourceCounts.get(src) ?? 0) + 1);
+    }
+    const sourcesArr: SourceBucket[] = Array.from(sourceCounts.entries())
+      .map(([name, count]) => ({
+        name,
+        slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        count,
+      }))
+      .sort((a, b) => (a.name === '_General' ? 1 : b.name === '_General' ? -1 : b.count - a.count));
+
+    const filteredMedia = allForPerson.filter((m) => {
+      if (effectiveSource !== 'All' && (m.source_name || '_General') !== effectiveSource) {
+        return false;
+      }
+      if (profileMediaType === 'photos' && m.media_type !== 'image') return false;
+      if (profileMediaType === 'clips' && m.media_type === 'image') return false;
+      return true;
+    });
+
+    setProfilePerson({
+      ...found,
+      media_counts: {
+        total: allForPerson.length,
+        photos: allForPerson.filter((m) => m.media_type === 'image').length,
+        clips: allForPerson.filter((m) => m.media_type !== 'image').length,
+      },
+    });
+    setProfileSources(sourcesArr);
+    setProfileMedia(filteredMedia);
+    setProfileMediaTotal(filteredMedia.length);
+    setProfileMediaTotalPages(1);
+    setProfileLoading(false);
+  }, [
+    activePersonId,
+    backendConnected,
+    localPeople,
+    localMedia,
+    profileSourceFilter,
+    profileMediaType,
+    profileMediaPage,
+  ]);
+
+  useEffect(() => {
+    void loadPersonProfile();
+  }, [loadPersonProfile]);
+
+  // ---------------------------------------------------------------------------
+  // Load Stash Local Scenes & Whisparr Status for Active Person Profile
+  // ---------------------------------------------------------------------------
+  const loadPersonIntegrations = useCallback(async () => {
+    if (activePersonId === null) {
+      setProfileStashScenes(null);
+      setProfileWhisparrStatus(null);
+      return;
+    }
+
+    setProfileStashLoading(true);
+    setProfileWhisparrLoading(true);
+
+    if (backendConnected) {
+      const [stashRes, whisparrRes] = await Promise.all([
+        centerfoldApi
+          .getPersonStashScenes(activePersonId, { page: profileStashPage, perPage: 24 })
+          .catch(() => null),
+        centerfoldApi.getPersonWhisparrStatus(activePersonId).catch(() => null),
+      ]);
+      setProfileStashScenes(stashRes);
+      setProfileWhisparrStatus(whisparrRes);
+      setProfileStashLoading(false);
+      setProfileWhisparrLoading(false);
+      if (stashRes?.stash_id_cached) {
+        void loadPersonProfile();
+      }
+      return;
+    }
+
+    const localMatch = localPeople.find((p) => p.id === activePersonId) ?? null;
+    if (localMatch) {
+      setProfileStashScenes(buildPreviewStashScenes(localMatch, integrationsConfig));
+      setProfileWhisparrStatus(
+        buildPreviewWhisparrStatus(
+          localMatch,
+          integrationsConfig,
+          previewWhisparrOverrides[localMatch.id],
+        ),
+      );
+    }
+    setProfileStashLoading(false);
+    setProfileWhisparrLoading(false);
+  }, [
+    activePersonId,
+    backendConnected,
+    profileStashPage,
+    localPeople,
+    integrationsConfig,
+    previewWhisparrOverrides,
+    loadPersonProfile,
+  ]);
+
+  useEffect(() => {
+    void loadPersonIntegrations();
+  }, [loadPersonIntegrations]);
+
+  // ---------------------------------------------------------------------------
+  // Poll active background scan job until terminal state
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    if (!backendConnected || !activeJob) return;
+    if (activeJob.status !== 'queued' && activeJob.status !== 'running') return;
+
+    const timer = window.setInterval(() => {
+      void centerfoldApi
+        .getJob(activeJob.id)
+        .then((updated) => {
+          setActiveJob(updated);
+          if (updated.status !== 'queued' && updated.status !== 'running') {
+            setScanning(false);
+            void probeSystem();
+            void loadPeople();
+            void loadFeed();
+            if (activePersonId !== null) void loadPersonProfile();
+          }
+        })
+        .catch(() => setScanning(false));
+    }, 800);
+
+    return () => window.clearInterval(timer);
+  }, [backendConnected, activeJob, probeSystem, loadPeople, loadFeed, loadPersonProfile, activePersonId]);
+
+  // ---------------------------------------------------------------------------
+  // Phase 3: Refresh & Poll Download Queue while jobs are queued or running
+  // ---------------------------------------------------------------------------
+  const refreshDownloadQueue = useCallback(async () => {
+    if (!backendConnected) return;
+    setDownloadsLoading(true);
+    try {
+      const dlJobs = await centerfoldApi.listJobs({ limit: 50, jobType: 'download' });
+      setDownloadJobs(dlJobs);
+      const openIds = Object.keys(expandedJobLogs);
+      if (openIds.length > 0) {
+        const refreshedLogs = await Promise.all(
+          openIds.map((id) => centerfoldApi.getJob(id).catch(() => null)),
+        );
+        setExpandedJobLogs((prev) => {
+          const next = { ...prev };
+          for (const rec of refreshedLogs) {
+            if (rec) next[rec.id] = rec;
+          }
+          return next;
+        });
+      }
+    } finally {
+      setDownloadsLoading(false);
+    }
+  }, [backendConnected, expandedJobLogs]);
+
+  const hasActiveDownloads = useMemo(
+    () => downloadJobs.some((j) => j.status === 'queued' || j.status === 'running'),
+    [downloadJobs],
+  );
+
+  useEffect(() => {
+    if (!backendConnected || !hasActiveDownloads) return;
+
+    const timer = window.setInterval(() => {
+      void centerfoldApi
+        .listJobs({ limit: 50, jobType: 'download' })
+        .then((nextJobs) => {
+          const stillActive = nextJobs.some((j) => j.status === 'queued' || j.status === 'running');
+          setDownloadJobs(nextJobs);
+          if (!stillActive) {
+            void probeSystem();
+            void loadPeople();
+            void loadFeed();
+            if (activePersonId !== null) void loadPersonProfile();
+          }
+          const openIds = Object.keys(expandedJobLogs);
+          if (openIds.length > 0) {
+            void Promise.all(openIds.map((id) => centerfoldApi.getJob(id).catch(() => null))).then(
+              (hydratedList) => {
+                setExpandedJobLogs((prev) => {
+                  const next = { ...prev };
+                  for (const rec of hydratedList) {
+                    if (rec) next[rec.id] = rec;
+                  }
+                  return next;
+                });
+              },
+            );
+          }
+        })
+        .catch(() => {});
+    }, 1500);
+
+    return () => window.clearInterval(timer);
+  }, [
+    backendConnected,
+    hasActiveDownloads,
+    expandedJobLogs,
+    probeSystem,
+    loadPeople,
+    loadFeed,
+    loadPersonProfile,
+    activePersonId,
+  ]);
+
+  // ---------------------------------------------------------------------------
+  // Helpers to keep Lightbox synced with mutated MediaItems
+  // ---------------------------------------------------------------------------
+  const syncUpdatedMediaItem = (updated: MediaItem) => {
+    setFeedItems((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    setProfileMedia((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    setLightboxItems((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    if (!backendConnected) {
+      setLocalMedia((prev) => prev.map((m) => (m.id === updated.id ? updated : m)));
+    }
+  };
+
+  const syncDeletedMediaItem = (deletedId: number) => {
+    setFeedItems((prev) => prev.filter((m) => m.id !== deletedId));
+    setProfileMedia((prev) => prev.filter((m) => m.id !== deletedId));
+    setLightboxItems((prev) => prev.filter((m) => m.id !== deletedId));
+    if (!backendConnected) {
+      setLocalMedia((prev) => prev.filter((m) => m.id !== deletedId));
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // Media Actions (Favorite, Tags, Reassign Move, Delete)
+  // ---------------------------------------------------------------------------
+  const handleToggleMediaFavorite = async (item: MediaItem) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.toggleMediaFavorite(item.id);
+      syncUpdatedMediaItem(updated);
+      if (feedScope === 'favorites') void loadFeed();
+      return;
+    }
+    const updated = { ...item, is_favorite: !item.is_favorite };
+    syncUpdatedMediaItem(updated);
+  };
+
+  const handleAddMediaTag = async (mediaId: number, tag: string) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.addMediaTag(mediaId, tag);
+      syncUpdatedMediaItem(updated);
+      const nextTags = await centerfoldApi.listTags();
+      setTags(nextTags);
+      return;
+    }
+    const clean = tag.trim().toLowerCase();
+    const existing = localMedia.find((m) => m.id === mediaId);
+    if (!existing) return;
+    const nextTags = existing.tags.includes(clean) ? existing.tags : [...existing.tags, clean];
+    syncUpdatedMediaItem({ ...existing, tags: nextTags });
+  };
+
+  const handleRemoveMediaTag = async (mediaId: number, tag: string) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.removeMediaTag(mediaId, tag);
+      syncUpdatedMediaItem(updated);
+      const nextTags = await centerfoldApi.listTags();
+      setTags(nextTags);
+      return;
+    }
+    const existing = localMedia.find((m) => m.id === mediaId);
+    if (!existing) return;
+    syncUpdatedMediaItem({ ...existing, tags: existing.tags.filter((t) => t !== tag) });
+  };
+
+  const handleReassignMedia = async (mediaId: number, payload: MediaReassignPayload) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.reassignMedia(mediaId, payload);
+      syncUpdatedMediaItem(updated);
+      await Promise.all([probeSystem(), loadPeople(), loadFeed(), loadPersonProfile()]);
+      return;
+    }
+
+    const existing = localMedia.find((m) => m.id === mediaId);
+    if (!existing) return;
+
+    let targetPerson: Person | null = null;
+    if (!payload.move_to_unsorted) {
+      if (payload.person_id) {
+        targetPerson = localPeople.find((p) => p.id === payload.person_id) ?? null;
+      } else if (payload.person_name?.trim()) {
+        const cleanName = payload.person_name.trim();
+        targetPerson =
+          localPeople.find((p) => p.display_name.toLowerCase() === cleanName.toLowerCase()) ?? null;
+        if (!targetPerson) {
+          const now = new Date().toISOString();
+          const newId = localPeople.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+          targetPerson = {
+            id: newId,
+            slug: cleanName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+            display_name: cleanName,
+            sort_name: cleanName,
+            bio: '',
+            birthdate: null,
+            country: null,
+            avatar_media_id: mediaId,
+            cover_media_id: mediaId,
+            avatar_thumb_url: existing.thumb_url,
+            is_favorite: false,
+            is_followed: false,
+            aliases: [],
+            external_ids: [],
+            media_counts: { total: 1, photos: 1, clips: 0 },
+            created_at: now,
+            updated_at: now,
+          };
+          setLocalPeople((prev) => [...prev, targetPerson!]);
+        }
+      }
+    }
+
+    let nextRelPath: string;
+    let nextSection: MediaItem['library_section'] = 'unsorted';
+    let nextSourceName: string | null = null;
+
+    if (targetPerson) {
+      nextSection = 'people';
+      const srcClean = (payload.source_name || '').trim();
+      if (!srcClean || srcClean.toLowerCase() === '_general') {
+        nextSourceName = '_General';
+        const leaf = existing.media_type === 'image' ? 'Photos' : 'Clips';
+        nextRelPath = `People/${targetPerson.display_name}/_General/${leaf}/${existing.filename}`;
+      } else {
+        nextSourceName = srcClean;
+        nextRelPath = `People/${targetPerson.display_name}/${srcClean}/${existing.filename}`;
+      }
+    } else {
+      nextRelPath = `_Unsorted/${existing.filename}`;
+    }
+
+    const updated: MediaItem = {
+      ...existing,
+      library_section: nextSection,
+      person_id: targetPerson?.id ?? null,
+      person_name: targetPerson?.display_name ?? null,
+      artist_name: null,
+      source_name: nextSourceName,
+      relative_path: nextRelPath,
+      updated_at: new Date().toISOString(),
+    };
+    syncUpdatedMediaItem(updated);
+  };
+
+  const handleDeleteMedia = async (mediaId: number) => {
+    if (backendConnected) {
+      await centerfoldApi.deleteMedia(mediaId, true);
+      syncDeletedMediaItem(mediaId);
+      await Promise.all([probeSystem(), loadPeople(), loadFeed(), loadPersonProfile()]);
+      return;
+    }
+    syncDeletedMediaItem(mediaId);
+  };
+
+  // ---------------------------------------------------------------------------
+  // People CRUD, Follow, Aliases & External IDs
+  // ---------------------------------------------------------------------------
+  const syncUpdatedPerson = (updated: Person) => {
+    setPeoplePageData((prev) => ({
+      ...prev,
+      items: prev.items.map((p) => (p.id === updated.id ? updated : p)),
+    }));
+    setAllPeopleOptions((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    if (profilePerson?.id === updated.id) setProfilePerson(updated);
+    if (!backendConnected) {
+      setLocalPeople((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    }
+  };
+
+  const handleToggleFollowPerson = async (person: Person) => {
+    const nextVal = !person.is_followed;
+    if (backendConnected) {
+      const updated = await centerfoldApi.updatePerson(person.id, { is_followed: nextVal });
+      syncUpdatedPerson(updated);
+      if (peopleFollowedOnly) void loadPeople();
+      return;
+    }
+    syncUpdatedPerson({ ...person, is_followed: nextVal });
+  };
+
+  const handleToggleFavoritePerson = async (person: Person) => {
+    const nextVal = !person.is_favorite;
+    if (backendConnected) {
+      const updated = await centerfoldApi.updatePerson(person.id, { is_favorite: nextVal });
+      syncUpdatedPerson(updated);
+      return;
+    }
+    syncUpdatedPerson({ ...person, is_favorite: nextVal });
+  };
+
+  const handleCreatePerson = async (payload: {
+    display_name: string;
+    country: string | null;
+    bio: string;
+    aliases: string[];
+    external_ids: Array<{ provider: string; external_id: string; url?: string | null }>;
+  }) => {
+    if (backendConnected) {
+      const created = await centerfoldApi.createPerson(payload);
+      await Promise.all([probeSystem(), loadPeople()]);
+      openPersonProfile(created.id);
+      return;
+    }
+    const now = new Date().toISOString();
+    const nextId = localPeople.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+    const created: Person = {
+      id: nextId,
+      slug: payload.display_name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || `subject-${nextId}`,
+      display_name: payload.display_name,
+      sort_name: payload.display_name,
+      bio: payload.bio,
+      birthdate: null,
+      country: payload.country,
+      avatar_media_id: null,
+      cover_media_id: null,
+      is_favorite: false,
+      is_followed: false,
+      aliases: payload.aliases.map((alias, idx) => ({
+        id: nextId * 100 + idx,
+        alias,
+        is_primary: false,
+        created_at: now,
+      })),
+      external_ids: payload.external_ids.map((ext, idx) => ({
+        id: nextId * 200 + idx,
+        provider: ext.provider,
+        external_id: ext.external_id,
+        url: ext.url ?? null,
+        metadata: {},
+        created_at: now,
+        updated_at: now,
+      })),
+      media_counts: { total: 0, photos: 0, clips: 0 },
+      created_at: now,
+      updated_at: now,
+    };
+    setLocalPeople((prev) => [...prev, created]);
+    openPersonProfile(created.id);
+  };
+
+  const handleDeletePerson = async (personId: number) => {
+    if (backendConnected) {
+      await centerfoldApi.deletePerson(personId);
+      if (activePersonId === personId) setActivePersonId(null);
+      await Promise.all([probeSystem(), loadPeople(), loadFeed()]);
+      return;
+    }
+    setLocalPeople((prev) => prev.filter((p) => p.id !== personId));
+    if (activePersonId === personId) setActivePersonId(null);
+  };
+
+  const handleAddAlias = async (personId: number, alias: string) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.addAlias(personId, alias);
+      syncUpdatedPerson(updated);
+      return;
+    }
+    const existing = localPeople.find((p) => p.id === personId);
+    if (!existing) return;
+    if (existing.aliases.some((a) => a.alias.toLowerCase() === alias.toLowerCase())) {
+      throw new Error(`Alias '${alias}' already exists for this subject.`);
+    }
+    syncUpdatedPerson({
+      ...existing,
+      aliases: [
+        ...existing.aliases,
+        { id: Date.now(), alias, is_primary: false, created_at: new Date().toISOString() },
+      ],
+    });
+  };
+
+  const handleDeleteAlias = async (personId: number, aliasId: number) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.deleteAlias(personId, aliasId);
+      syncUpdatedPerson(updated);
+      return;
+    }
+    const existing = localPeople.find((p) => p.id === personId);
+    if (!existing) return;
+    syncUpdatedPerson({
+      ...existing,
+      aliases: existing.aliases.filter((a) => a.id !== aliasId),
+    });
+  };
+
+  const handleAddExternalId = async (
+    personId: number,
+    payload: { provider: string; external_id: string; url?: string | null },
+  ) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.addExternalId(personId, payload);
+      syncUpdatedPerson(updated);
+      return;
+    }
+    const duplicate = localPeople.some((p) =>
+      p.external_ids.some(
+        (e) =>
+          e.provider === payload.provider.toLowerCase() &&
+          e.external_id.toLowerCase() === payload.external_id.toLowerCase(),
+      ),
+    );
+    if (duplicate) {
+      throw new Error(`External ID '${payload.provider}:${payload.external_id}' is already assigned.`);
+    }
+    const existing = localPeople.find((p) => p.id === personId);
+    if (!existing) return;
+    const now = new Date().toISOString();
+    syncUpdatedPerson({
+      ...existing,
+      external_ids: [
+        ...existing.external_ids,
+        {
+          id: Date.now(),
+          provider: payload.provider.toLowerCase(),
+          external_id: payload.external_id,
+          url: payload.url ?? null,
+          metadata: {},
+          created_at: now,
+          updated_at: now,
+        },
+      ],
+    });
+  };
+
+  const handleDeleteExternalId = async (personId: number, externalIdRowId: number) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.deleteExternalId(personId, externalIdRowId);
+      syncUpdatedPerson(updated);
+      return;
+    }
+    const existing = localPeople.find((p) => p.id === personId);
+    if (!existing) return;
+    syncUpdatedPerson({
+      ...existing,
+      external_ids: existing.external_ids.filter((e) => e.id !== externalIdRowId),
+    });
+  };
+
+  // ---------------------------------------------------------------------------
+  // Scanner & Classifier actions
+  // ---------------------------------------------------------------------------
+  const handleTriggerScan = async (options: { prune_missing: boolean; force_thumbnails: boolean }) => {
+    setScanning(true);
+    if (backendConnected) {
+      try {
+        const job = await centerfoldApi.triggerScan({
+          prune_missing: options.prune_missing,
+          force_thumbnails: options.force_thumbnails,
+          sync: false,
+        });
+        setActiveJob(job);
+        setRecentJobs((prev) => [job, ...prev.filter((j) => j.id !== job.id)]);
+      } catch {
+        setScanning(false);
+      }
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const simulated: JobRecord = {
+      id: `scan-preview-${Date.now().toString(36)}`,
+      job_type: 'scan',
+      status: 'completed',
+      payload: options,
+      result: {
+        scanned_files: localMedia.length,
+        inserted: 0,
+        skipped_unchanged: localMedia.length,
+        duplicates_skipped: 0,
+        people_created: 0,
+        thumbnails_generated: 0,
+        previews_generated: 0,
+      },
+      progress_current: localMedia.length,
+      progress_total: localMedia.length,
+      error_message: null,
+      created_at: now,
+      started_at: now,
+      finished_at: now,
+      logs: [
+        {
+          id: 1,
+          level: 'INFO',
+          message:
+            'Standalone preview mode: run `docker compose up --build` to scan live /media volumes and write WebP thumbnails to /config/cache/.',
+          created_at: now,
+        },
+      ],
+    };
+    setActiveJob(simulated);
+    setRecentJobs((prev) => [simulated, ...prev]);
+    setScanning(false);
+  };
+
+  const handleSelectJob = async (jobId: string) => {
+    if (backendConnected) {
+      const fullJob = await centerfoldApi.getJob(jobId);
+      setActiveJob(fullJob);
+      return;
+    }
+    setActiveJob(recentJobs.find((j) => j.id === jobId) ?? null);
+  };
+
+  const handleRunClassifier = async (
+    payload: ClassifierTestRequest,
+  ): Promise<ClassifierTestResponse> => {
+    if (backendConnected) return centerfoldApi.testClassifier(payload);
+    return runLocalStage1Classifier(payload, rules);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Phase 3: Download Queue, sources.yaml Editor & cookies.txt Actions
+  // ---------------------------------------------------------------------------
+  const handleEnqueueDownloads = async (payload: DownloadBatchPayload) => {
+    if (backendConnected) {
+      const created = await centerfoldApi.enqueueDownloads(payload);
+      setDownloadJobs((prev) => [...created, ...prev]);
+      return;
+    }
+
+    const now = new Date().toISOString();
+    const assignedPerson = payload.person_id
+      ? localPeople.find((p) => p.id === payload.person_id)?.display_name ?? null
+      : payload.person_name?.trim() || null;
+
+    const created: JobRecord[] = payload.urls.map((url, idx) => {
+      let domain = 'example.com';
+      try {
+        domain = new URL(url).hostname.toLowerCase();
+      } catch {
+        // ignore
+      }
+      const isVideoHost = /youtube|youtu\.be|vimeo|tiktok|redgifs|v\.redd\.it/i.test(domain);
+      const resolvedTool =
+        payload.tool && payload.tool !== 'auto'
+          ? payload.tool
+          : isVideoHost
+            ? 'yt-dlp'
+            : 'gallery-dl';
+      const jobId = `download-prev-${Date.now().toString(36)}-${idx}`;
+      return {
+        id: jobId,
+        job_type: 'download',
+        status: 'completed',
+        payload: {
+          url,
+          domain,
+          requested_tool: payload.tool ?? 'auto',
+          resolved_tool: resolvedTool,
+          person_id: payload.person_id ?? null,
+          person_name: assignedPerson,
+          source_override: payload.source_override ?? null,
+        },
+        result: {
+          tool: resolvedTool,
+          used_cookies: cookiesStatus.exists,
+          staged_files: 3,
+          imported: 2,
+          duplicates_skipped: 1,
+          errors: 0,
+          inbox_cleaned: true,
+        },
+        progress_current: 3,
+        progress_total: 3,
+        attempt_count: 1,
+        max_attempts: payload.max_attempts ?? 3,
+        next_retry_at: null,
+        target_domain: domain,
+        error_message: null,
+        created_at: now,
+        started_at: now,
+        finished_at: now,
+        logs: [
+          {
+            id: 1,
+            level: 'INFO',
+            message: `Preview mode: staged into /media/_Inbox/${jobId}/ via ${resolvedTool} (--write-metadata${cookiesStatus.exists ? ', --cookies /config/cookies.txt' : ''}).`,
+            created_at: now,
+          },
+          {
+            id: 2,
+            level: 'INFO',
+            message:
+              'Run `docker compose up --build` to execute real gallery-dl / yt-dlp downloads into /media.',
+            created_at: now,
+          },
+        ],
+      };
+    });
+
+    setDownloadJobs((prev) => [...created, ...prev]);
+  };
+
+  const handleExpandDownloadJob = async (jobId: string) => {
+    if (backendConnected) {
+      const full = await centerfoldApi.getJob(jobId);
+      setExpandedJobLogs((prev) => ({ ...prev, [jobId]: full }));
+      return;
+    }
+    const found = downloadJobs.find((j) => j.id === jobId);
+    if (found) {
+      setExpandedJobLogs((prev) => ({ ...prev, [jobId]: found }));
+    }
+  };
+
+  const handleRetryDownloadJob = async (jobId: string) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.retryJob(jobId);
+      setDownloadJobs((prev) => prev.map((j) => (j.id === jobId ? updated : j)));
+      setExpandedJobLogs((prev) => ({ ...prev, [jobId]: updated }));
+      return;
+    }
+    const now = new Date().toISOString();
+    setDownloadJobs((prev) =>
+      prev.map((j) =>
+        j.id === jobId
+          ? {
+              ...j,
+              status: 'completed',
+              attempt_count: 1,
+              error_message: null,
+              result: {
+                tool: String(j.payload.resolved_tool ?? 'gallery-dl'),
+                staged_files: 2,
+                imported: 2,
+                duplicates_skipped: 0,
+                errors: 0,
+              },
+              logs: [
+                ...j.logs,
+                { id: Date.now(), level: 'INFO', message: 'Preview retry completed cleanly.', created_at: now },
+              ],
+            }
+          : j,
+      ),
+    );
+  };
+
+  const handleCancelDownloadJob = async (jobId: string) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.cancelJob(jobId);
+      setDownloadJobs((prev) => prev.map((j) => (j.id === jobId ? updated : j)));
+      return;
+    }
+    setDownloadJobs((prev) =>
+      prev.map((j) => (j.id === jobId ? { ...j, status: 'cancelled' } : j)),
+    );
+  };
+
+  const handleValidateSourcesYaml = async (
+    content: string,
+  ): Promise<SourcesYamlValidationResponse> => {
+    if (backendConnected) return centerfoldApi.validateSourcesYaml(content);
+    const hasRulesKey = /^\s*rules\s*:/m.test(content);
+    const slugMatches = content.match(/^\s*-\s*slug\s*:\s*([a-z0-9_-]+)/gm) ?? [];
+    if (!hasRulesKey) {
+      return {
+        valid: false,
+        errors: ["Missing top-level 'rules:' list."],
+        warnings: [],
+        rule_count: 0,
+        rules: [],
+      };
+    }
+    return {
+      valid: true,
+      errors: [],
+      warnings: [],
+      rule_count: slugMatches.length,
+      rules,
+    };
+  };
+
+  const handleSaveSourcesYaml = async (
+    content: string,
+  ): Promise<SourcesYamlValidationResponse> => {
+    if (backendConnected) {
+      const res = await centerfoldApi.saveSourcesYaml(content);
+      setSourcesYamlContent(content);
+      setRules(res.rules);
+      return res;
+    }
+    const validation = await handleValidateSourcesYaml(content);
+    if (!validation.valid) {
+      throw new Error(validation.errors.join('; '));
+    }
+    setSourcesYamlContent(content);
+    return validation;
+  };
+
+  const handleResetSourcesYaml = async (): Promise<string> => {
+    if (backendConnected) {
+      const res = await centerfoldApi.resetSourcesYaml();
+      setSourcesYamlContent(res.content);
+      setRules(res.rules);
+      return res.content;
+    }
+    setSourcesYamlContent(DEFAULT_SOURCES_YAML_TEXT);
+    setRules(DEFAULT_SOURCE_RULES);
+    return DEFAULT_SOURCES_YAML_TEXT;
+  };
+
+  const handleSaveCookies = async (content: string): Promise<CookiesStatusResponse> => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.saveCookies(content);
+      setCookiesStatus(updated);
+      return updated;
+    }
+    const lines = content.split(/\r?\n/);
+    const domains = new Set<string>();
+    let count = 0;
+    for (const raw of lines) {
+      const trimmed = raw.trim();
+      if (!trimmed || (trimmed.startsWith('#') && !trimmed.startsWith('#HttpOnly_'))) continue;
+      const clean = trimmed.startsWith('#HttpOnly_') ? trimmed.slice(10) : raw;
+      const cols = clean.split('\t');
+      if (cols.length >= 7 && cols[0].trim()) {
+        count += 1;
+        domains.add(cols[0].trim().replace(/^\./, '').toLowerCase());
+      }
+    }
+    if (count === 0) {
+      throw new Error('No valid Netscape tab-delimited cookie entries found (7 tab-separated columns required).');
+    }
+    const nextStatus: CookiesStatusResponse = {
+      exists: true,
+      path: '/config/cookies.txt',
+      size_bytes: new Blob([content]).size,
+      cookie_count: count,
+      domain_count: domains.size,
+      domains: Array.from(domains).sort(),
+      modified_at: new Date().toISOString(),
+    };
+    setCookiesStatus(nextStatus);
+    return nextStatus;
+  };
+
+  const handleDeleteCookies = async (): Promise<CookiesStatusResponse> => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.deleteCookies();
+      setCookiesStatus(updated);
+      return updated;
+    }
+    const empty: CookiesStatusResponse = {
+      exists: false,
+      path: '/config/cookies.txt',
+      size_bytes: 0,
+      cookie_count: 0,
+      domain_count: 0,
+      domains: [],
+      modified_at: null,
+    };
+    setCookiesStatus(empty);
+    return empty;
+  };
+
+  // ---------------------------------------------------------------------------
+  // Phase 4: Discover Feed, Multi-Provider Search, Follow & Provider Config
+  // ---------------------------------------------------------------------------
+  const loadDiscover = useCallback(async () => {
+    setDiscoverLoading(true);
+    if (backendConnected) {
+      try {
+        if (discoverSearchQuery.trim()) {
+          const res = await centerfoldApi.discoverSearch({
+            q: discoverSearchQuery.trim(),
+            limit: 16,
+            hideFollowed: discoverHideFollowed,
+          });
+          setDiscoverCards(res.items);
+          setDiscoverWarnings(res.warnings);
+          setDiscoverProviders(res.providers);
+        } else {
+          const res = await centerfoldApi.discoverFeed({
+            category: discoverCategory,
+            page: discoverPage,
+            hideFollowed: discoverHideFollowed,
+          });
+          setDiscoverCards(res.items);
+          setDiscoverWarnings(res.warnings);
+          setDiscoverProviders(res.providers);
+        }
+      } catch (err) {
+        setDiscoverWarnings([
+          err instanceof Error ? err.message : 'Unable to fetch discovery feed.',
+        ]);
+      } finally {
+        setDiscoverLoading(false);
+      }
+      return;
+    }
+
+    // Standalone preview mode: sync cards against localPeople & providersConfig
+    const provMeta: ProviderMeta[] = [
+      {
+        provider_key: 'tmdb',
+        display_name: 'TMDB (Celebs & Models)',
+        category: 'celebs',
+        enabled: providersConfig.tmdb.enabled,
+        configured: providersConfig.tmdb.has_api_key,
+        supports_trending: true,
+      },
+      {
+        provider_key: 'babepedia',
+        display_name: 'Babepedia (Models & Glamour)',
+        category: 'models',
+        enabled: providersConfig.babepedia?.enabled ?? true,
+        configured: true,
+        supports_trending: true,
+      },
+      {
+        provider_key: 'stashdb',
+        display_name: 'StashDB (Adult)',
+        category: 'adult',
+        enabled: providersConfig.stashdb.enabled,
+        configured: providersConfig.stashdb.has_api_key,
+        supports_trending: true,
+      },
+      {
+        provider_key: 'reddit',
+        display_name: 'Reddit Visual Feed',
+        category: 'reddit',
+        enabled: providersConfig.reddit.enabled,
+        configured: providersConfig.reddit.subreddits.length > 0,
+        supports_trending: true,
+      },
+    ];
+    setDiscoverProviders(provMeta);
+    setDiscoverWarnings([]);
+
+    const q = discoverSearchQuery.trim().toLowerCase();
+    const annotated = INITIAL_PREVIEW_DISCOVER_CARDS.map((card) => {
+      const matched = localPeople.find(
+        (p) =>
+          p.display_name.toLowerCase() === card.display_name.toLowerCase() ||
+          p.aliases.some((a) => a.alias.toLowerCase() === card.display_name.toLowerCase()),
+      );
+      return {
+        ...card,
+        in_library: Boolean(matched),
+        is_followed: Boolean(matched?.is_followed),
+        local_person_id: matched?.id ?? null,
+      };
+    }).filter((card) => {
+      const pMeta = provMeta.find((pm) => pm.provider_key === card.provider);
+      if (pMeta && (!pMeta.enabled || !pMeta.configured)) return false;
+      if (discoverHideFollowed && card.is_followed) return false;
+      if (q) {
+        const hay = `${card.display_name} ${card.aliases.join(' ')} ${card.summary ?? ''} ${card.post_title ?? ''}`.toLowerCase();
+        return hay.includes(q);
+      }
+      if (discoverCategory !== 'all' && card.category !== discoverCategory) return false;
+      return true;
+    });
+
+    setDiscoverCards(annotated);
+    setDiscoverLoading(false);
+  }, [
+    backendConnected,
+    discoverCategory,
+    discoverPage,
+    discoverHideFollowed,
+    discoverSearchQuery,
+    localPeople,
+    providersConfig,
+  ]);
+
+  useEffect(() => {
+    if (section === 'discover') {
+      void loadDiscover();
+    }
+  }, [section, loadDiscover]);
+
+  const handlePreviewDiscoverProfile = async (
+    card: DiscoverCard,
+  ): Promise<DiscoverProfilePreview | null> => {
+    if (backendConnected) {
+      return centerfoldApi.discoverPreviewProfile(card.provider, card.external_id, {
+        resolvedProvider: card.resolved_provider,
+        resolvedExternalId: card.resolved_external_id,
+      });
+    }
+    return buildPreviewDiscoverProfile(card);
+  };
+
+  const handleFollowDiscoveredSubject = async (
+    card: DiscoverCard,
+    queueInitialDownloads: boolean,
+  ): Promise<DiscoverFollowResponse> => {
+    if (backendConnected) {
+      const res = await centerfoldApi.followDiscoveredSubject({
+        provider: card.provider,
+        external_id: card.external_id,
+        display_name: card.display_name,
+        thumbnail_url: card.thumbnail_url,
+        country: card.country,
+        aliases: card.aliases,
+        source_urls: card.source_urls,
+        resolved_provider: card.resolved_provider,
+        resolved_external_id: card.resolved_external_id,
+        queue_initial_downloads: queueInitialDownloads,
+      });
+      await Promise.all([probeSystem(), loadPeople(), loadDiscover()]);
+      return res;
+    }
+
+    const now = new Date().toISOString();
+    const existing = localPeople.find(
+      (p) => p.display_name.toLowerCase() === card.display_name.toLowerCase(),
+    );
+
+    let resultPerson: Person;
+    let created = false;
+    let merged = false;
+
+    if (existing) {
+      resultPerson = {
+        ...existing,
+        is_followed: true,
+        updated_at: now,
+      };
+      setLocalPeople((prev) => prev.map((p) => (p.id === existing.id ? resultPerson : p)));
+      merged = true;
+    } else {
+      const nextId = localPeople.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+      const previewProf = buildPreviewDiscoverProfile(card);
+      resultPerson = {
+        id: nextId,
+        slug: card.display_name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || `subject-${nextId}`,
+        display_name: card.display_name,
+        sort_name: card.display_name,
+        bio: previewProf.bio,
+        birthdate: previewProf.birthdate,
+        country: card.country,
+        avatar_media_id: null,
+        cover_media_id: null,
+        avatar_thumb_url: card.thumbnail_url,
+        preview_portrait_url: card.thumbnail_url ?? undefined,
+        is_favorite: false,
+        is_followed: true,
+        aliases: card.aliases.map((alias, idx) => ({
+          id: nextId * 100 + idx,
+          alias,
+          is_primary: false,
+          created_at: now,
+        })),
+        external_ids: previewProf.external_ids.map((ext, idx) => ({
+          id: nextId * 200 + idx,
+          provider: ext.provider,
+          external_id: ext.external_id,
+          url: ext.url,
+          metadata: {},
+          created_at: now,
+          updated_at: now,
+        })),
+        media_counts: { total: 0, photos: 0, clips: 0 },
+        created_at: now,
+        updated_at: now,
+      };
+      setLocalPeople((prev) => [...prev, resultPerson]);
+      created = true;
+    }
+
+    let queuedJobs: JobRecord[] = [];
+    if (queueInitialDownloads && card.source_urls.length > 0) {
+      const urlsToQueue = card.source_urls.slice(0, 3);
+      queuedJobs = urlsToQueue.map((u, idx) => ({
+        id: `download-follow-${Date.now().toString(36)}-${idx}`,
+        job_type: 'download',
+        status: 'queued',
+        payload: {
+          url: u,
+          domain: new URL(u).hostname.toLowerCase(),
+          requested_tool: 'auto',
+          resolved_tool: 'gallery-dl',
+          person_id: resultPerson.id,
+          person_name: resultPerson.display_name,
+          source_override: null,
+        },
+        result: {},
+        progress_current: 0,
+        progress_total: 0,
+        attempt_count: 0,
+        max_attempts: 3,
+        next_retry_at: null,
+        target_domain: new URL(u).hostname.toLowerCase(),
+        error_message: null,
+        created_at: now,
+        started_at: null,
+        finished_at: null,
+        logs: [],
+      }));
+      setDownloadJobs((prev) => [...queuedJobs, ...prev]);
+    }
+
+    return {
+      person: resultPerson,
+      created,
+      merged,
+      folder_path: `/media/People/${resultPerson.display_name}`,
+      avatar_imported: Boolean(card.thumbnail_url),
+      queued_jobs: queuedJobs,
+    };
+  };
+
+  const handleSaveProvidersConfig = async (
+    payload: ProvidersConfigUpdatePayload,
+  ): Promise<ProvidersConfigResponse> => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.updateProvidersConfig(payload);
+      setProvidersConfig(updated);
+      await probeSystem();
+      return updated;
+    }
+
+    const maskKey = (k: string) => (k.length <= 4 ? '••••' : `••••${k.slice(-4)}`);
+    const nextCfg: ProvidersConfigResponse = {
+      ...providersConfig,
+      tmdb: {
+        ...providersConfig.tmdb,
+        enabled: payload.tmdb?.enabled ?? providersConfig.tmdb.enabled,
+        include_adult: payload.tmdb?.include_adult ?? providersConfig.tmdb.include_adult,
+        has_api_key: payload.tmdb?.clear_api_key
+          ? false
+          : payload.tmdb?.api_key
+            ? true
+            : providersConfig.tmdb.has_api_key,
+        api_key_hint: payload.tmdb?.clear_api_key
+          ? null
+          : payload.tmdb?.api_key
+            ? maskKey(payload.tmdb.api_key)
+            : providersConfig.tmdb.api_key_hint,
+      },
+      stashdb: {
+        ...providersConfig.stashdb,
+        enabled: payload.stashdb?.enabled ?? providersConfig.stashdb.enabled,
+        endpoint: payload.stashdb?.endpoint ?? providersConfig.stashdb.endpoint,
+        has_api_key: payload.stashdb?.clear_api_key
+          ? false
+          : payload.stashdb?.api_key
+            ? true
+            : providersConfig.stashdb.has_api_key,
+        api_key_hint: payload.stashdb?.clear_api_key
+          ? null
+          : payload.stashdb?.api_key
+            ? maskKey(payload.stashdb.api_key)
+            : providersConfig.stashdb.api_key_hint,
+      },
+      reddit: {
+        ...providersConfig.reddit,
+        enabled: payload.reddit?.enabled ?? providersConfig.reddit.enabled,
+        subreddits: payload.reddit?.subreddits ?? providersConfig.reddit.subreddits,
+        timeframe: payload.reddit?.timeframe ?? providersConfig.reddit.timeframe,
+        posts_per_subreddit:
+          payload.reddit?.posts_per_subreddit ?? providersConfig.reddit.posts_per_subreddit,
+      },
+      babepedia: {
+        ...providersConfig.babepedia,
+        enabled: payload.babepedia?.enabled ?? providersConfig.babepedia?.enabled ?? true,
+        rate_limit_sec:
+          payload.babepedia?.rate_limit_sec ?? providersConfig.babepedia?.rate_limit_sec ?? 1.5,
+        cache_ttl_hours:
+          payload.babepedia?.cache_ttl_hours ?? providersConfig.babepedia?.cache_ttl_hours ?? 24,
+      },
+    };
+    setProvidersConfig(nextCfg);
+    return nextCfg;
+  };
+
+  // ---------------------------------------------------------------------------
+  // External Integrations (Stash & Whisparr) Actions
+  // ---------------------------------------------------------------------------
+  const handleSaveIntegrationsConfig = async (
+    payload: IntegrationsConfigUpdatePayload,
+  ): Promise<IntegrationsConfigResponse> => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.updateIntegrationsConfig(payload);
+      setIntegrationsConfig(updated);
+      await probeSystem();
+      return updated;
+    }
+
+    const maskKey = (k: string) => (k.length <= 4 ? '••••' : `••••${k.slice(-4)}`);
+    const nextCfg: IntegrationsConfigResponse = {
+      ...integrationsConfig,
+      stash: {
+        ...integrationsConfig.stash,
+        enabled: payload.stash?.enabled ?? integrationsConfig.stash.enabled,
+        url: payload.stash?.url ?? integrationsConfig.stash.url,
+        has_api_key: payload.stash?.clear_api_key
+          ? false
+          : payload.stash?.api_key
+            ? true
+            : integrationsConfig.stash.has_api_key,
+        api_key_hint: payload.stash?.clear_api_key
+          ? null
+          : payload.stash?.api_key
+            ? maskKey(payload.stash.api_key)
+            : integrationsConfig.stash.api_key_hint,
+      },
+      whisparr: {
+        ...integrationsConfig.whisparr,
+        enabled: payload.whisparr?.enabled ?? integrationsConfig.whisparr.enabled,
+        url: payload.whisparr?.url ?? integrationsConfig.whisparr.url,
+        root_folder_path:
+          payload.whisparr?.root_folder_path ?? integrationsConfig.whisparr.root_folder_path,
+        quality_profile_id:
+          payload.whisparr?.quality_profile_id !== undefined
+            ? payload.whisparr.quality_profile_id
+            : integrationsConfig.whisparr.quality_profile_id,
+        has_api_key: payload.whisparr?.clear_api_key
+          ? false
+          : payload.whisparr?.api_key
+            ? true
+            : integrationsConfig.whisparr.has_api_key,
+        api_key_hint: payload.whisparr?.clear_api_key
+          ? null
+          : payload.whisparr?.api_key
+            ? maskKey(payload.whisparr.api_key)
+            : integrationsConfig.whisparr.api_key_hint,
+      },
+    };
+    setIntegrationsConfig(nextCfg);
+    return nextCfg;
+  };
+
+  const handleTestStashConnection = async (
+    payload?: IntegrationTestRequest,
+  ): Promise<IntegrationTestResponse> => {
+    if (backendConnected) {
+      return centerfoldApi.testStashConnection(payload);
+    }
+    const target = payload?.url || integrationsConfig.stash.url;
+    if (!target || !/^https?:\/\//i.test(target)) {
+      return {
+        integration_key: 'stash',
+        ok: false,
+        message: 'Stash URL must start with http:// or https://.',
+        version: null,
+        latency_ms: 4,
+        details: {},
+      };
+    }
+    return {
+      integration_key: 'stash',
+      ok: true,
+      message: 'Preview mode: Stash v0.27.2 reachable (1,240 scenes, 184 performers).',
+      version: 'v0.27.2',
+      latency_ms: 18,
+      details: { scene_count: 1240, performer_count: 184 },
+    };
+  };
+
+  const handleTestWhisparrConnection = async (
+    payload?: IntegrationTestRequest,
+  ): Promise<IntegrationTestResponse> => {
+    if (backendConnected) {
+      return centerfoldApi.testWhisparrConnection(payload);
+    }
+    const target = payload?.url || integrationsConfig.whisparr.url;
+    if (!target || !/^https?:\/\//i.test(target)) {
+      return {
+        integration_key: 'whisparr',
+        ok: false,
+        message: 'Whisparr URL must start with http:// or https://.',
+        version: null,
+        latency_ms: 4,
+        details: {},
+      };
+    }
+    return {
+      integration_key: 'whisparr',
+      ok: true,
+      message: 'Preview mode: Whisparr v3.0.0 reachable (1 root folder, 2 quality profiles).',
+      version: '3.0.0',
+      latency_ms: 21,
+      details: {
+        root_folders: ['/media/scenes'],
+        quality_profiles: [
+          { id: 1, name: 'HD-1080p' },
+          { id: 2, name: 'Ultra-HD' },
+        ],
+      },
+    };
+  };
+
+  const handleMonitorWhisparr = async (person: Person): Promise<WhisparrActionResponse> => {
+    if (backendConnected) {
+      const res = await centerfoldApi.monitorPersonInWhisparr(person.id);
+      setProfileWhisparrStatus(res.status);
+      void loadPersonProfile();
+      return res;
+    }
+    setPreviewWhisparrOverrides((prev) => ({ ...prev, [person.id]: 'monitored' }));
+    const nextStatus = buildPreviewWhisparrStatus(person, integrationsConfig, 'monitored');
+    setProfileWhisparrStatus(nextStatus);
+    return {
+      ok: true,
+      action: 'add_and_monitor',
+      message: `Added and monitored ${person.display_name} in Whisparr (preview mode).`,
+      command_id: null,
+      status: nextStatus,
+    };
+  };
+
+  const handleTriggerWhisparrSearch = async (person: Person): Promise<WhisparrActionResponse> => {
+    if (backendConnected) {
+      const res = await centerfoldApi.triggerWhisparrMissingSearch(person.id);
+      setProfileWhisparrStatus(res.status);
+      return res;
+    }
+    const status =
+      profileWhisparrStatus ?? buildPreviewWhisparrStatus(person, integrationsConfig, 'monitored');
+    return {
+      ok: true,
+      action: 'missing_search',
+      message: `Triggered Whisparr missing scene search for ${person.display_name} (command #420).`,
+      command_id: 420,
+      status,
+    };
+  };
+
+  // ---------------------------------------------------------------------------
+  // Navigation helpers
+  // ---------------------------------------------------------------------------
+  const openPersonProfile = (personId: number) => {
+    setSection('people');
+    setActivePersonId(personId);
+    setProfileSourceFilter('All');
+    setProfileMediaType('all');
+    setProfileMediaPage(1);
+    setProfileStashPage(1);
+    setMobileNavOpen(false);
+  };
+
+  const navigateSection = (target: PrimarySection) => {
+    setSection(target);
+    if (target !== 'people') {
+      setActivePersonId(null);
+    } else {
+      setActivePersonId(null);
+    }
+    setFeedPage(1);
+    setMobileNavOpen(false);
+  };
+
+  const openLightbox = (items: MediaItem[], index: number) => {
+    setLightboxItems(items);
+    setLightboxIndex(index);
+  };
+
+  const identityDrawerPerson = useMemo(
+    () =>
+      allPeopleOptions.find((p) => p.id === identityDrawerPersonId) ??
+      (profilePerson?.id === identityDrawerPersonId ? profilePerson : null),
+    [allPeopleOptions, identityDrawerPersonId, profilePerson],
+  );
+
+  const navItems: Array<{ id: PrimarySection; label: string; icon: typeof LayoutGrid }> = [
+    { id: 'feed', label: 'Feed', icon: LayoutGrid },
+    { id: 'people', label: 'People', icon: Users },
+    { id: 'discover', label: 'Discover', icon: Compass },
+    { id: 'downloads', label: 'Downloads', icon: Download },
+    { id: 'unsorted', label: 'Unsorted', icon: Inbox },
+    { id: 'settings', label: 'Settings', icon: Settings },
+  ];
+
+  return (
+    <div className="flex min-h-screen bg-[#09090B] text-zinc-100">
+      {/* Desktop Darkroom Sidebar */}
+      <aside className="hidden w-60 shrink-0 flex-col justify-between border-r border-zinc-800/80 bg-[#0C0C0F] px-5 py-6 lg:flex sticky top-0 h-screen">
+        <div className="space-y-10">
+          <button
+            type="button"
+            onClick={() => navigateSection('feed')}
+            className="font-editorial block px-2 text-left text-2xl font-semibold tracking-tight text-white transition-opacity hover:opacity-85"
+          >
+            Centerfold
+          </button>
+
+          <nav className="space-y-1" aria-label="Workspace navigation">
+            {navItems.map((item) => {
+              const Icon = item.icon;
+              const active = section === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => navigateSection(item.id)}
+                  className={`flex w-full items-center gap-3 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                    active
+                      ? 'bg-zinc-900 text-white'
+                      : 'text-zinc-400 hover:bg-zinc-900/50 hover:text-zinc-100'
+                  }`}
+                >
+                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-rose-500' : 'text-zinc-500'}`} />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+
+        <div className="border-t border-zinc-800/80 px-2 pt-4 text-xs text-zinc-500">
+          <div className="font-mono tabular-nums text-zinc-400">
+            {layout.counts.people} subjects · {layout.counts.media_items} files
+          </div>
+          <div className="mt-1 text-[11px] text-zinc-600">
+            {backendConnected ? 'Connected to /config' : 'Preview workspace'}
+          </div>
+        </div>
+      </aside>
+
+      {/* Mobile Header + Slide-Over Nav */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-800/80 bg-[#09090B]/95 px-5 py-3.5 backdrop-blur-md lg:hidden">
+          <button
+            type="button"
+            onClick={() => navigateSection('feed')}
+            className="font-editorial text-xl font-semibold tracking-tight text-white"
+          >
+            Centerfold
+          </button>
+          <button
+            type="button"
+            onClick={() => setMobileNavOpen((v) => !v)}
+            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-800 text-zinc-300"
+            aria-label="Toggle navigation menu"
+          >
+            {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+          </button>
+        </header>
+
+        {mobileNavOpen && (
+          <div className="border-b border-zinc-800 bg-[#0C0C0F] px-5 py-4 lg:hidden">
+            <nav className="grid grid-cols-2 gap-2" aria-label="Mobile navigation">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = section === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => navigateSection(item.id)}
+                    className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium ${
+                      active ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-900'
+                    }`}
+                  >
+                    <Icon className={`h-4 w-4 ${active ? 'text-rose-500' : 'text-zinc-500'}`} />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+          </div>
+        )}
+
+        {/* Main Workspace Canvas */}
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-6 py-8 sm:px-10 sm:py-10">
+          {section === 'feed' && (
+            <FeedView
+              mode="feed"
+              items={feedItems}
+              total={feedTotal}
+              page={feedPage}
+              totalPages={feedTotalPages}
+              loading={feedLoading}
+              scope={feedScope}
+              mediaType={feedMediaType}
+              selectedTag={feedTag}
+              searchQuery={feedSearch}
+              shuffled={feedShuffleSeed !== null}
+              tags={tags}
+              onScopeChange={(next) => {
+                setFeedScope(next);
+                setFeedPage(1);
+              }}
+              onMediaTypeChange={(next) => {
+                setFeedMediaType(next);
+                setFeedPage(1);
+              }}
+              onTagChange={(next) => {
+                setFeedTag(next);
+                setFeedPage(1);
+              }}
+              onSearchChange={(q) => {
+                setFeedSearch(q);
+                setFeedPage(1);
+              }}
+              onToggleShuffle={() => {
+                setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                setFeedPage(1);
+              }}
+              onPageChange={setFeedPage}
+              onOpenLightbox={(idx) => openLightbox(feedItems, idx)}
+              onToggleFavorite={handleToggleMediaFavorite}
+              onSelectPerson={openPersonProfile}
+            />
+          )}
+
+          {section === 'unsorted' && (
+            <FeedView
+              mode="unsorted"
+              items={feedItems}
+              total={feedTotal}
+              page={feedPage}
+              totalPages={feedTotalPages}
+              loading={feedLoading}
+              scope="unsorted"
+              mediaType={feedMediaType}
+              selectedTag=""
+              searchQuery={feedSearch}
+              shuffled={feedShuffleSeed !== null}
+              tags={[]}
+              onScopeChange={() => {}}
+              onMediaTypeChange={(next) => {
+                setFeedMediaType(next);
+                setFeedPage(1);
+              }}
+              onTagChange={() => {}}
+              onSearchChange={(q) => {
+                setFeedSearch(q);
+                setFeedPage(1);
+              }}
+              onToggleShuffle={() => {
+                setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                setFeedPage(1);
+              }}
+              onPageChange={setFeedPage}
+              onOpenLightbox={(idx) => openLightbox(feedItems, idx)}
+              onToggleFavorite={handleToggleMediaFavorite}
+              onSelectPerson={openPersonProfile}
+            />
+          )}
+
+          {section === 'people' && activePersonId !== null && profilePerson && (
+            <PersonProfilePage
+              person={profilePerson}
+              sources={profileSources}
+              mediaItems={profileMedia}
+              mediaTotal={profileMediaTotal}
+              mediaPage={profileMediaPage}
+              mediaTotalPages={profileMediaTotalPages}
+              selectedSource={profileSourceFilter}
+              mediaType={profileMediaType}
+              loading={profileLoading}
+              stashScenes={profileStashScenes}
+              stashLoading={profileStashLoading}
+              whisparrStatus={profileWhisparrStatus}
+              whisparrLoading={profileWhisparrLoading}
+              onBack={() => setActivePersonId(null)}
+              onSelectSource={(src) => {
+                setProfileSourceFilter(src);
+                setProfileMediaPage(1);
+              }}
+              onSelectMediaType={(mt) => {
+                setProfileMediaType(mt);
+                setProfileMediaPage(1);
+              }}
+              onPageChange={setProfileMediaPage}
+              onStashPageChange={setProfileStashPage}
+              onMonitorWhisparr={handleMonitorWhisparr}
+              onTriggerWhisparrSearch={handleTriggerWhisparrSearch}
+              onToggleFollow={handleToggleFollowPerson}
+              onToggleFavoritePerson={handleToggleFavoritePerson}
+              onManageIdentity={(p) => setIdentityDrawerPersonId(p.id)}
+              onOpenLightbox={(idx) => openLightbox(profileMedia, idx)}
+              onToggleFavoriteMedia={handleToggleMediaFavorite}
+            />
+          )}
+
+          {section === 'people' && activePersonId === null && (
+            <PeopleDirectoryView
+              people={peoplePageData.items}
+              total={peoplePageData.total}
+              page={peoplePageData.page}
+              totalPages={peoplePageData.totalPages}
+              loading={peopleLoading}
+              searchQuery={peopleSearch}
+              followedOnly={peopleFollowedOnly}
+              sortBy={peopleSortBy}
+              sortDir={peopleSortDir}
+              onSearchChange={(q) => {
+                setPeopleSearch(q);
+                setPeoplePage(1);
+              }}
+              onFollowedOnlyChange={(val) => {
+                setPeopleFollowedOnly(val);
+                setPeoplePage(1);
+              }}
+              onSortChange={(field, dir) => {
+                setPeopleSortBy(field);
+                setPeopleSortDir(dir);
+                setPeoplePage(1);
+              }}
+              onPageChange={setPeoplePage}
+              onSelectPerson={openPersonProfile}
+              onToggleFollow={handleToggleFollowPerson}
+              onToggleFavorite={handleToggleFavoritePerson}
+              onAddSubject={() => setAddModalOpen(true)}
+            />
+          )}
+
+          {section === 'discover' && (
+            <DiscoverView
+              cards={discoverCards}
+              category={discoverCategory}
+              page={discoverPage}
+              hideFollowed={discoverHideFollowed}
+              searchQuery={discoverSearchQuery}
+              isSearchMode={Boolean(discoverSearchQuery.trim())}
+              loading={discoverLoading}
+              warnings={discoverWarnings}
+              providers={discoverProviders}
+              onCategoryChange={(cat) => {
+                setDiscoverCategory(cat);
+                setDiscoverPage(1);
+              }}
+              onPageChange={setDiscoverPage}
+              onHideFollowedChange={(val) => {
+                setDiscoverHideFollowed(val);
+                setDiscoverPage(1);
+              }}
+              onSearchSubmit={(q) => {
+                setDiscoverSearchQuery(q);
+                setDiscoverPage(1);
+              }}
+              onClearSearch={() => {
+                setDiscoverSearchQuery('');
+                setDiscoverPage(1);
+              }}
+              onRefresh={() => void loadDiscover()}
+              onPreviewProfile={handlePreviewDiscoverProfile}
+              onFollow={handleFollowDiscoveredSubject}
+              onOpenPerson={openPersonProfile}
+              onOpenProvidersSettings={() => {
+                setSettingsTab('providers');
+                setSection('settings');
+              }}
+            />
+          )}
+
+          {section === 'downloads' && (
+            <DownloadsView
+              jobs={downloadJobs}
+              expandedJobLogs={expandedJobLogs}
+              loading={downloadsLoading}
+              cookiesConfigured={cookiesStatus.exists}
+              onOpenAddModal={() => setAddDownloadOpen(true)}
+              onRefresh={() => void refreshDownloadQueue()}
+              onExpandJob={handleExpandDownloadJob}
+              onRetryJob={handleRetryDownloadJob}
+              onCancelJob={handleCancelDownloadJob}
+              onOpenCookiesSettings={() => {
+                setSettingsTab('cookies');
+                setSection('settings');
+              }}
+              onOpenSourcesSettings={() => {
+                setSettingsTab('sources_yaml');
+                setSection('settings');
+              }}
+            />
+          )}
+
+          {section === 'settings' && (
+            <div className="space-y-8">
+              <div className="flex flex-wrap items-center gap-1 self-start rounded-lg border border-zinc-800/80 bg-[#121215] p-1 w-fit">
+                {(
+                  [
+                    { id: 'providers', label: 'Providers' },
+                    { id: 'integrations', label: 'Stash & Whisparr' },
+                    { id: 'scanner', label: 'Library Scanner' },
+                    { id: 'classifier', label: 'Stage 1 Classifier' },
+                    { id: 'sources_yaml', label: 'sources.yaml' },
+                    { id: 'cookies', label: 'cookies.txt' },
+                    { id: 'architecture', label: 'System & Volumes' },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setSettingsTab(tab.id)}
+                    className={`whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
+                      settingsTab === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {settingsTab === 'providers' && (
+                <ProvidersSettingsView
+                  config={providersConfig}
+                  backendConnected={backendConnected}
+                  onSaveConfig={handleSaveProvidersConfig}
+                />
+              )}
+
+              {settingsTab === 'integrations' && (
+                <IntegrationsSettingsView
+                  config={integrationsConfig}
+                  backendConnected={backendConnected}
+                  onSaveConfig={handleSaveIntegrationsConfig}
+                  onTestStash={handleTestStashConnection}
+                  onTestWhisparr={handleTestWhisparrConnection}
+                />
+              )}
+
+              {settingsTab === 'scanner' && (
+                <ScannerView
+                  mediaItems={feedItems}
+                  activeJob={activeJob}
+                  recentJobs={recentJobs}
+                  scanning={scanning}
+                  backendConnected={backendConnected}
+                  onTriggerScan={handleTriggerScan}
+                  onSelectJob={handleSelectJob}
+                />
+              )}
+
+              {settingsTab === 'classifier' && (
+                <ClassifierView rules={rules} onRunTest={handleRunClassifier} />
+              )}
+
+              {settingsTab === 'sources_yaml' && (
+                <SourcesYamlEditorView
+                  path={sourcesYamlPath}
+                  initialContent={sourcesYamlContent}
+                  ruleCount={rules.length}
+                  backendConnected={backendConnected}
+                  onValidate={handleValidateSourcesYaml}
+                  onSave={handleSaveSourcesYaml}
+                  onReset={handleResetSourcesYaml}
+                />
+              )}
+
+              {settingsTab === 'cookies' && (
+                <CookiesSettingsView
+                  status={cookiesStatus}
+                  backendConnected={backendConnected}
+                  onSaveCookies={handleSaveCookies}
+                  onDeleteCookies={handleDeleteCookies}
+                />
+              )}
+
+              {settingsTab === 'architecture' && (
+                <ArchitectureView
+                  health={health}
+                  layout={layout}
+                  backendConnected={backendConnected}
+                />
+              )}
+            </div>
+          )}
+        </main>
+      </div>
+
+      {/* Fullscreen Keyboard Lightbox */}
+      <Lightbox
+        items={lightboxItems}
+        currentIndex={lightboxIndex}
+        people={allPeopleOptions}
+        onClose={() => setLightboxIndex(null)}
+        onNavigate={setLightboxIndex}
+        onToggleFavorite={handleToggleMediaFavorite}
+        onAddTag={handleAddMediaTag}
+        onRemoveTag={handleRemoveMediaTag}
+        onReassign={handleReassignMedia}
+        onDelete={handleDeleteMedia}
+        onOpenPerson={openPersonProfile}
+      />
+
+      {/* Subject Aliases & External IDs Drawer */}
+      <SubjectDrawer
+        person={identityDrawerPerson}
+        onClose={() => setIdentityDrawerPersonId(null)}
+        onToggleFavorite={handleToggleFavoritePerson}
+        onDeletePerson={handleDeletePerson}
+        onAddAlias={handleAddAlias}
+        onDeleteAlias={handleDeleteAlias}
+        onAddExternalId={handleAddExternalId}
+        onDeleteExternalId={handleDeleteExternalId}
+      />
+
+      {/* Add New Subject Modal */}
+      <AddSubjectModal
+        open={addModalOpen}
+        onClose={() => setAddModalOpen(false)}
+        onCreate={handleCreatePerson}
+      />
+
+      {/* Phase 3: Add Download Modal */}
+      <AddDownloadModal
+        open={addDownloadOpen}
+        people={allPeopleOptions}
+        sourceRules={rules}
+        cookiesConfigured={cookiesStatus.exists}
+        onClose={() => setAddDownloadOpen(false)}
+        onSubmit={handleEnqueueDownloads}
+      />
+    </div>
+  );
+}

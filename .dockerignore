@@ -1,0 +1,15 @@
+.git
+.gitignore
+node_modules
+dist
+config
+data
+.env
+__pycache__
+*.pyc
+*.pyo
+.pytest_cache
+.venv
+venv
+*.sqlite
+*.db

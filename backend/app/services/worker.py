@@ -1,0 +1,287 @@
+"""SQLite-backed asynchronous background worker with per-domain rate limiting and retry scheduling."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+from app.db.repositories import JobRepository
+from app.services.downloader import (
+    DownloadExecutionError,
+    DownloadRunner,
+    ToolChoice,
+    detect_tool,
+    validate_download_url,
+)
+from app.services.scanner import LibraryScanner
+from app.services.staging import StagingPipeline
+
+logger = logging.getLogger("centerfold.worker")
+
+
+class BackgroundWorker:
+    """
+    Runs queued SQLite jobs (library scans & downloads) off the main event loop:
+      - Persistent SQLite queue survives restarts
+      - Per-domain rate limiting between download executions
+      - Automatic exponential-backoff retries up to max_attempts
+      - Live stdout/stderr log streaming into job_logs
+    """
+
+    def __init__(
+        self,
+        *,
+        jobs_repo: JobRepository,
+        scanner: LibraryScanner,
+        downloader: DownloadRunner | None = None,
+        staging: StagingPipeline | None = None,
+        rate_limit_sec: float = 2.0,
+        default_max_attempts: int = 3,
+        retry_backoff_sec: float = 10.0,
+        poll_interval_sec: float = 1.0,
+    ) -> None:
+        self.jobs_repo = jobs_repo
+        self.scanner = scanner
+        self.downloader = downloader
+        self.staging = staging
+        self.rate_limit_sec = max(0.0, float(rate_limit_sec))
+        self.default_max_attempts = max(1, int(default_max_attempts))
+        self.retry_backoff_sec = max(0.1, float(retry_backoff_sec))
+        self.poll_interval_sec = max(0.1, float(poll_interval_sec))
+
+        self._wake_event = asyncio.Event()
+        self._stop_event = asyncio.Event()
+        self._task: asyncio.Task[None] | None = None
+        self._domain_last_run: dict[str, float] = {}
+
+    async def start(self) -> None:
+        recovered = self.jobs_repo.recover_stale_running_jobs()
+        if recovered:
+            logger.warning("Recovered %d stale running job(s) from previous shutdown.", recovered)
+        self._stop_event.clear()
+        self._wake_event.set()
+        self._task = asyncio.create_task(self._loop(), name="centerfold-background-worker")
+
+    async def stop(self) -> None:
+        self._stop_event.set()
+        self._wake_event.set()
+        if self._task is not None:
+            self._task.cancel()
+            try:
+                await self._task
+            except asyncio.CancelledError:
+                pass
+            self._task = None
+
+    def notify(self) -> None:
+        """Wake the polling loop immediately when a job is enqueued or requeued."""
+        self._wake_event.set()
+
+    async def enqueue_scan(
+        self,
+        *,
+        prune_missing: bool = True,
+        force_thumbnails: bool = False,
+        sync: bool = False,
+    ) -> dict[str, Any]:
+        payload = {
+            "prune_missing": prune_missing,
+            "force_thumbnails": force_thumbnails,
+        }
+        job = self.jobs_repo.create_job("scan", payload=payload, max_attempts=1)
+        job_id = str(job["id"])
+
+        if sync:
+            await self._execute_job(job_id)
+            return self.jobs_repo.get_job(job_id, include_logs=True)
+
+        self.notify()
+        return job
+
+    async def enqueue_downloads(
+        self,
+        *,
+        urls: list[str],
+        person_id: int | None = None,
+        person_name: str | None = None,
+        source_override: str | None = None,
+        tool: ToolChoice = "auto",
+        max_attempts: int | None = None,
+        sync: bool = False,
+    ) -> list[dict[str, Any]]:
+        """Validate one or more URLs and enqueue a dedicated SQLite download job for each."""
+        if not urls:
+            raise ValueError("Provide at least one download URL.")
+
+        created_jobs: list[dict[str, Any]] = []
+        attempts = max_attempts if max_attempts is not None else self.default_max_attempts
+
+        # Validate every URL before creating any jobs so bad batches fail atomically
+        validated: list[tuple[str, str, str]] = []
+        for raw in urls:
+            clean_url, host = validate_download_url(raw)
+            resolved_tool = detect_tool(clean_url, preferred=tool)
+            validated.append((clean_url, host, resolved_tool))
+
+        for clean_url, host, resolved_tool in validated:
+            payload = {
+                "url": clean_url,
+                "domain": host,
+                "requested_tool": tool,
+                "resolved_tool": resolved_tool,
+                "person_id": person_id,
+                "person_name": person_name.strip() if person_name and person_name.strip() else None,
+                "source_override": source_override.strip() if source_override and source_override.strip() else None,
+            }
+            job = self.jobs_repo.create_job(
+                "download",
+                payload=payload,
+                max_attempts=attempts,
+                target_domain=host,
+            )
+            self.jobs_repo.append_log(
+                str(job["id"]),
+                f"Queued {resolved_tool} download for {clean_url} (domain={host}, max_attempts={attempts}).",
+                level="INFO",
+            )
+            created_jobs.append(job)
+
+        if sync:
+            completed: list[dict[str, Any]] = []
+            for job in created_jobs:
+                await self._execute_job(str(job["id"]))
+                completed.append(self.jobs_repo.get_job(str(job["id"]), include_logs=True))
+            return completed
+
+        self.notify()
+        return created_jobs
+
+    async def retry_job(self, job_id: str) -> dict[str, Any]:
+        job = self.jobs_repo.requeue_job(job_id)
+        self.notify()
+        return job
+
+    async def cancel_job(self, job_id: str) -> dict[str, Any]:
+        return self.jobs_repo.cancel_job(job_id)
+
+    async def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            next_job = self.jobs_repo.claim_next_ready_job()
+            if next_job is not None:
+                await self._execute_job(str(next_job["id"]))
+                continue
+
+            self._wake_event.clear()
+            try:
+                await asyncio.wait_for(self._wake_event.wait(), timeout=self.poll_interval_sec)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _apply_domain_rate_limit(self, job_id: str, domain: str | None) -> None:
+        if not domain or self.rate_limit_sec <= 0:
+            return
+        last_run = self._domain_last_run.get(domain)
+        if last_run is not None:
+            elapsed = time.monotonic() - last_run
+            wait_sec = self.rate_limit_sec - elapsed
+            if wait_sec > 0.05:
+                self.jobs_repo.append_log(
+                    job_id,
+                    f"Rate limit active for '{domain}': waiting {wait_sec:.1f}s before launch.",
+                    level="INFO",
+                )
+                await asyncio.sleep(wait_sec)
+        self._domain_last_run[domain] = time.monotonic()
+
+    async def _execute_job(self, job_id: str) -> None:
+        job = self.jobs_repo.get_job(job_id, include_logs=False)
+        if job["status"] not in ("queued", "running"):
+            return
+
+        job_type = job["job_type"]
+        payload = job.get("payload") or {}
+
+        try:
+            if job_type == "scan":
+                self.jobs_repo.mark_running(job_id, total=0, increment_attempt=True)
+                result = await asyncio.to_thread(
+                    self.scanner.scan,
+                    job_id=job_id,
+                    prune_missing=bool(payload.get("prune_missing", True)),
+                    force_thumbnails=bool(payload.get("force_thumbnails", False)),
+                )
+                self.jobs_repo.mark_completed(job_id, result)
+                return
+
+            if job_type == "download":
+                await self._execute_download_job(job_id, job, payload)
+                return
+
+            raise NotImplementedError(f"Job type '{job_type}' is not implemented.")
+        except Exception as exc:
+            logger.exception("Background job %s failed", job_id)
+            self.jobs_repo.append_log(job_id, f"Fatal error: {exc}", level="ERROR")
+            self.jobs_repo.mark_failed(job_id, str(exc))
+
+    async def _execute_download_job(
+        self,
+        job_id: str,
+        job: dict[str, Any],
+        payload: dict[str, Any],
+    ) -> None:
+        if self.downloader is None or self.staging is None:
+            raise RuntimeError("Download runner and staging pipeline are not configured on BackgroundWorker.")
+
+        url = str(payload.get("url") or "")
+        domain = payload.get("domain") or job.get("target_domain")
+        requested_tool: ToolChoice = payload.get("requested_tool") or "auto"
+        resolved_tool = detect_tool(url, preferred=requested_tool)
+
+        await self._apply_domain_rate_limit(job_id, domain)
+        self.jobs_repo.mark_running(job_id, total=0, increment_attempt=True)
+
+        updated_job = self.jobs_repo.get_job(job_id, include_logs=False)
+        attempt = int(updated_job.get("attempt_count", 1))
+        max_attempts = int(updated_job.get("max_attempts", self.default_max_attempts))
+
+        def _log(msg: str, level: str = "INFO") -> None:
+            self.jobs_repo.append_log(job_id, msg, level=level)
+
+        _log(f"Attempt {attempt}/{max_attempts} using {resolved_tool} for {url}")
+
+        try:
+            outcome = await asyncio.to_thread(
+                self.downloader.run,
+                job_id=job_id,
+                url=url,
+                tool=resolved_tool,
+                log_callback=_log,
+            )
+            staging_result = await self.staging.process_job_inbox(
+                job_id=job_id,
+                submitted_url=url,
+                person_id=payload.get("person_id"),
+                person_name=payload.get("person_name"),
+                source_override=payload.get("source_override"),
+                cleanup_inbox=True,
+                log_callback=_log,
+            )
+            result_summary = {
+                "tool": outcome.tool,
+                "used_cookies": outcome.used_cookies,
+                **staging_result,
+            }
+            self.jobs_repo.mark_completed(job_id, result_summary)
+        except DownloadExecutionError as exc:
+            _log(str(exc), "ERROR")
+            if exc.retryable and attempt < max_attempts:
+                delay = self.retry_backoff_sec * (2 ** (attempt - 1))
+                _log(
+                    f"Scheduling retry {attempt + 1}/{max_attempts} in {delay:.1f}s.",
+                    "WARNING",
+                )
+                self.jobs_repo.schedule_retry(job_id, error_message=str(exc), delay_seconds=delay)
+            else:
+                self.jobs_repo.mark_failed(job_id, str(exc))

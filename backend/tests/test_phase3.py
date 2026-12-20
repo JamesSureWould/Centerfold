@@ -1,0 +1,386 @@
+"""Phase 3 tests covering tool routing, URL validation, cookies.txt, staging sidecar pipeline, SHA-256 dedupe, and retries."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1]
+if str(BACKEND_ROOT) not in sys.path:
+    sys.path.insert(0, str(BACKEND_ROOT))
+
+from app.classifier.base import ClassificationInput, ClassificationResult, ClassificationStage
+from app.classifier.pipeline import ClassificationPipeline
+from app.classifier.stage1_rules import SourceRule, Stage1RulesClassifier, build_clean_filename
+from app.db.database import Database
+from app.db.repositories import JobRepository, MediaRepository, PeopleRepository
+from app.services.cookies import delete_cookies_file, get_cookies_status, save_cookies_file
+from app.services.downloader import (
+    DownloadExecutionError,
+    DownloadRunOutcome,
+    DownloadRunner,
+    InvalidDownloadUrlError,
+    detect_tool,
+    validate_download_url,
+)
+from app.services.media_processor import MediaProcessor
+from app.services.scanner import LibraryScanner
+from app.services.staging import StagingPipeline, load_sidecar_metadata
+from app.services.worker import BackgroundWorker
+from app.storage import StorageManager
+
+
+class _StaticStage1Stub(Stage1RulesClassifier):
+    """Deterministic Stage 1 stub used in stdlib-only test environments without PyYAML."""
+
+    def __init__(self, sources_yaml_path: Path) -> None:
+        self.sources_yaml_path = sources_yaml_path
+        self._rules = [
+            SourceRule(
+                slug="playboy",
+                name="Playboy",
+                category="publication",
+                priority=100,
+                domains=["playboy.com"],
+                keywords=["playboy", "playmate"],
+                patterns=[r"(?i)\bplayboy\b"],
+            ),
+            SourceRule(
+                slug="reddit",
+                name="Reddit",
+                category="social",
+                priority=58,
+                domains=["reddit.com", "i.redd.it"],
+                keywords=["reddit"],
+                patterns=[r"(?i)\br/[a-z0-9_]{2,32}\b"],
+            ),
+            SourceRule(
+                slug="instagram",
+                name="Instagram",
+                category="social",
+                priority=65,
+                domains=["instagram.com"],
+                keywords=["instagram"],
+                patterns=[r"(?i)\binstagram\b"],
+            ),
+        ]
+        self._last_mtime = 0.0
+
+    def reload_if_changed(self) -> None:
+        return
+
+
+class _MockStage2LLM(ClassificationStage):
+    """Verifies Stage 2 extension hook runs cleanly when Stage 1 returns None."""
+
+    stage_name = "stage2_llm"
+
+    async def classify(self, item: ClassificationInput) -> ClassificationResult | None:
+        if item.title and "llm-hint-vogue" in item.title.lower():
+            return ClassificationResult(
+                source_slug="vogue",
+                source_name="Vogue",
+                source_category="publication",
+                stage=self.stage_name,
+                confidence=0.88,
+                matched_rule="llm_vogue",
+                matched_reason="Stage 2 hook matched title hint",
+                clean_filename=build_clean_filename(item.filename, "Vogue"),
+            )
+        return None
+
+
+class _FakeDownloadRunner(DownloadRunner):
+    """Simulates gallery-dl/yt-dlp writing media + JSON sidecars into /media/_Inbox/<job_id>/."""
+
+    def __init__(self, *, storage: StorageManager, cookies_path: Path, fail_first_n: int = 0) -> None:
+        super().__init__(storage=storage, cookies_path=cookies_path)
+        self.fail_first_n = fail_first_n
+        self.calls = 0
+
+    def run(self, *, job_id: str, url: str, tool: str, log_callback=None) -> DownloadRunOutcome:  # type: ignore[override]
+        self.calls += 1
+        staging_dir = self.storage.resolve_inbox_job_dir(job_id)
+        if self.calls <= self.fail_first_n:
+            raise DownloadExecutionError("Simulated transient 429 rate limit", retryable=True, exit_code=1)
+
+        img_path = staging_dir / "shoot_001.jpg"
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            subprocess.run(
+                [ffmpeg_bin, "-y", "-f", "lavfi", "-i", "color=c=crimson:s=320x240", "-frames:v", "1", str(img_path)],
+                check=True,
+                capture_output=True,
+            )
+        else:
+            img_path.write_bytes(b"fake-jpeg-bytes-for-worker-test")
+
+        sidecar = {
+            "title": "Playboy Shoot December 1999",
+            "webpage_url": url,
+            "uploader": "pamelaanderson",
+            "tags": ["editorial", "1999"],
+        }
+        Path(f"{img_path}.json").write_text(json.dumps(sidecar), encoding="utf-8")
+
+        if log_callback:
+            log_callback(f"[{tool}] Downloaded shoot_001.jpg + sidecar JSON", "INFO")
+
+        return DownloadRunOutcome(
+            tool=tool,  # type: ignore[arg-type]
+            staging_dir=staging_dir,
+            exit_code=0,
+            used_cookies=self.has_cookies(),
+            log_lines=1,
+        )
+
+
+class Phase3DownloadAndStagingTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        self.config_dir = self.root / "config"
+        self.media_dir = self.root / "media"
+        self.storage = StorageManager(self.config_dir, self.media_dir)
+        self.storage.bootstrap()
+
+        self.db = Database(self.config_dir / "centerfold.db")
+        self.db.run_migrations()
+        self.people = PeopleRepository(self.db)
+        self.media = MediaRepository(self.db)
+        self.jobs = JobRepository(self.db)
+        self.processor = MediaProcessor(self.storage)
+        self.scanner = LibraryScanner(
+            storage=self.storage,
+            people_repo=self.people,
+            media_repo=self.media,
+            jobs_repo=self.jobs,
+            processor=self.processor,
+        )
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_url_validation_smart_tool_routing_and_cookies_argv(self) -> None:
+        # Valid URL routing
+        self.assertEqual(detect_tool("https://www.instagram.com/p/ABC123/"), "gallery-dl")
+        self.assertEqual(detect_tool("https://x.com/user/status/123456"), "gallery-dl")
+        self.assertEqual(detect_tool("https://www.reddit.com/r/celebs/comments/abc/test/"), "gallery-dl")
+        self.assertEqual(detect_tool("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "yt-dlp")
+        self.assertEqual(detect_tool("https://www.redgifs.com/watch/exampleclip"), "yt-dlp")
+        self.assertEqual(detect_tool("https://www.instagram.com/reel/XYZ999/"), "yt-dlp")
+        # User override honored
+        self.assertEqual(detect_tool("https://www.youtube.com/watch?v=abc", preferred="gallery-dl"), "gallery-dl")
+        self.assertEqual(detect_tool("https://www.instagram.com/p/ABC/", preferred="yt-dlp"), "yt-dlp")
+
+        # Dangerous / non-HTTP URLs rejected
+        for bad in ("file:///etc/passwd", "-o /tmp/pwn", "javascript:alert(1)", "ftp://example.com/a", "http://bad host"):
+            with self.assertRaises(InvalidDownloadUrlError):
+                validate_download_url(bad)
+
+        # Command builder includes --write-metadata / --write-info-json, '--', and auto-attaches cookies.txt
+        cookies_path = self.config_dir / "cookies.txt"
+        runner = DownloadRunner(storage=self.storage, cookies_path=cookies_path)
+        staging_dir = self.storage.resolve_inbox_job_dir("download-test01")
+
+        cmd_no_cookies, used = runner.build_command(
+            tool="gallery-dl",
+            url="https://www.instagram.com/p/ABC123/",
+            staging_dir=staging_dir,
+        )
+        self.assertFalse(used)
+        self.assertIn("--write-metadata", cmd_no_cookies)
+        self.assertNotIn("--cookies", cmd_no_cookies)
+        self.assertEqual(cmd_no_cookies[-2], "--")
+
+        # Save valid Netscape cookies.txt -> 0600 permissions + auto-attached to command
+        sample_cookies = (
+            "# Netscape HTTP Cookie File\n"
+            ".instagram.com\tTRUE\t/\tTRUE\t1893456000\tsessionid\tsecret_token_123\n"
+            ".reddit.com\tTRUE\t/\tTRUE\t1893456000\treddit_session\tanother_token\n"
+        )
+        status = save_cookies_file(cookies_path, sample_cookies)
+        self.assertTrue(status["exists"])
+        self.assertEqual(status["cookie_count"], 2)
+        self.assertEqual(status["domain_count"], 2)
+        self.assertIn("instagram.com", status["domains"])
+        self.assertEqual(os.stat(cookies_path).st_mode & 0o777, 0o600)
+
+        cmd_with_cookies, used2 = runner.build_command(
+            tool="yt-dlp",
+            url="https://www.youtube.com/watch?v=test123",
+            staging_dir=staging_dir,
+        )
+        self.assertTrue(used2)
+        self.assertIn("--write-info-json", cmd_with_cookies)
+        self.assertIn("--cookies", cmd_with_cookies)
+        self.assertEqual(cmd_with_cookies[-2], "--")
+
+        deleted_status = delete_cookies_file(cookies_path)
+        self.assertFalse(deleted_status["exists"])
+        self.assertFalse(get_cookies_status(cookies_path)["exists"])
+
+    def test_staging_pipeline_sidecars_person_inference_dedupe_stage2_hook_and_cleanup(self) -> None:
+        # Seed a person with an Instagram external_id so staging auto-infers them
+        person = self.people.create_person(
+            display_name="Pamela Anderson",
+            aliases=["Pam Anderson"],
+            external_ids=[{"provider": "instagram", "external_id": "@pamelaanderson"}],
+        )
+
+        pipeline = ClassificationPipeline(
+            stage1=_StaticStage1Stub(self.storage.sources_yaml_path),
+            stage2=_MockStage2LLM(),
+        )
+        staging = StagingPipeline(
+            storage=self.storage,
+            people_repo=self.people,
+            media_repo=self.media,
+            jobs_repo=self.jobs,
+            processor=self.processor,
+            classifier=pipeline,
+        )
+
+        job = self.jobs.create_job("download", payload={"url": "https://www.playboy.com/gallery/dec-1999"})
+        job_id = str(job["id"])
+        inbox_dir = self.storage.resolve_inbox_job_dir(job_id)
+
+        # 1. File with Playboy sidecar + uploader matching Pamela's Instagram handle -> People/Pamela Anderson/Playboy/
+        f1 = inbox_dir / "shoot_01.jpg"
+        ffmpeg_bin = shutil.which("ffmpeg")
+        if ffmpeg_bin:
+            subprocess.run(
+                [ffmpeg_bin, "-y", "-f", "lavfi", "-i", "color=c=darkred:s=320x240", "-frames:v", "1", str(f1)],
+                check=True,
+                capture_output=True,
+            )
+        else:
+            f1.write_bytes(b"unique-image-one-payload")
+        Path(f"{f1}.json").write_text(
+            json.dumps({
+                "title": "Playboy December 1999",
+                "webpage_url": "https://www.playboy.com/gallery/dec-1999",
+                "uploader": "pamelaanderson",
+                "tags": ["vintage", "editorial"],
+            }),
+            encoding="utf-8",
+        )
+
+        # 2. Exact SHA-256 duplicate of f1 -> must be skipped!
+        f2_dup = inbox_dir / "shoot_01_copy.jpg"
+        shutil.copy2(f1, f2_dup)
+
+        # 3. File matching Stage 2 LLM hook (no Stage 1 match, title has llm-hint-vogue) -> People/Pamela Anderson/Vogue/
+        f3_stage2 = inbox_dir / "editorial_frame.jpg"
+        f3_stage2.write_bytes(b"unique-image-stage2-payload")
+        f3_stage2.with_suffix(".info.json").write_text(
+            json.dumps({
+                "title": "Pam Anderson llm-hint-vogue Portrait",
+                "webpage_url": "https://example.org/post/999",
+            }),
+            encoding="utf-8",
+        )
+
+        # 4. Unattributed file (no person match) -> /media/_Unsorted/
+        f4_unsorted = inbox_dir / "mystery_clip.mp4"
+        f4_unsorted.write_bytes(b"unique-unattributed-clip-payload")
+        f4_unsorted.with_suffix(".info.json").write_text(
+            json.dumps({"title": "Unattributed Backstage Clip", "webpage_url": "https://example.org/clip"}),
+            encoding="utf-8",
+        )
+
+        self.assertEqual(load_sidecar_metadata(f1)["uploader"], "pamelaanderson")
+
+        summary = asyncio.run(
+            staging.process_job_inbox(
+                job_id=job_id,
+                submitted_url="https://www.playboy.com/gallery/dec-1999",
+                cleanup_inbox=True,
+            )
+        )
+
+        self.assertEqual(summary["staged_files"], 4)
+        self.assertEqual(summary["imported"], 3)
+        self.assertEqual(summary["duplicates_skipped"], 1)
+        self.assertTrue(summary["inbox_cleaned"])
+        self.assertFalse(inbox_dir.exists())
+
+        # Verify strict filesystem placement
+        self.assertTrue((self.media_dir / "People" / "Pamela Anderson" / "Playboy" / "Playboy shoot 01.jpg").is_file())
+        self.assertTrue((self.media_dir / "People" / "Pamela Anderson" / "Vogue" / "Vogue editorial frame.jpg").is_file())
+        self.assertTrue((self.media_dir / "_Unsorted" / "mystery clip.mp4").is_file())
+
+        # Verify person profile reflects both Playboy and Vogue buckets + tags persisted
+        sources = self.people.get_person_sources(person["id"])
+        source_names = {s["name"] for s in sources}
+        self.assertEqual(source_names, {"Playboy", "Vogue"})
+
+        pam_media = self.media.list_media_paginated(person_id=person["id"], tag="vintage")
+        self.assertEqual(pam_media["total"], 1)
+        self.assertEqual(pam_media["items"][0]["source_url"], "https://www.playboy.com/gallery/dec-1999")
+
+    def test_worker_retry_scheduling_and_manual_requeue(self) -> None:
+        self.people.create_person(
+            display_name="Pamela Anderson",
+            external_ids=[{"provider": "instagram", "external_id": "pamelaanderson"}],
+        )
+        pipeline = ClassificationPipeline(stage1=_StaticStage1Stub(self.storage.sources_yaml_path))
+        staging = StagingPipeline(
+            storage=self.storage,
+            people_repo=self.people,
+            media_repo=self.media,
+            jobs_repo=self.jobs,
+            processor=self.processor,
+            classifier=pipeline,
+        )
+        fake_runner = _FakeDownloadRunner(
+            storage=self.storage,
+            cookies_path=self.config_dir / "cookies.txt",
+            fail_first_n=1,
+        )
+        worker = BackgroundWorker(
+            jobs_repo=self.jobs,
+            scanner=self.scanner,
+            downloader=fake_runner,
+            staging=staging,
+            rate_limit_sec=0.0,
+            default_max_attempts=2,
+            retry_backoff_sec=0.1,
+            poll_interval_sec=0.05,
+        )
+
+        async def _scenario() -> dict:
+            await worker.start()
+            try:
+                created = await worker.enqueue_downloads(
+                    urls=["https://www.playboy.com/gallery/dec-1999"],
+                    tool="gallery-dl",
+                    max_attempts=2,
+                )
+                job_id = str(created[0]["id"])
+                # Wait for attempt 1 (fails -> schedules retry) and attempt 2 (succeeds)
+                for _ in range(80):
+                    state = self.jobs.get_job(job_id, include_logs=True)
+                    if state["status"] in ("completed", "failed"):
+                        return state
+                    await asyncio.sleep(0.05)
+                return self.jobs.get_job(job_id, include_logs=True)
+            finally:
+                await worker.stop()
+
+        final_job = asyncio.run(_scenario())
+        self.assertEqual(final_job["status"], "completed")
+        self.assertEqual(final_job["attempt_count"], 2)
+        self.assertEqual(final_job["result"]["imported"], 1)
+        self.assertTrue(any("Scheduling retry 2/2" in log["message"] for log in final_job["logs"]))
+
+
+if __name__ == "__main__":
+    unittest.main()

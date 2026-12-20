@@ -1,0 +1,88 @@
+"""Parameterized SQLite database connection manager and versioned SQL migration runner."""
+
+from __future__ import annotations
+
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Iterator
+
+MIGRATIONS_DIR = Path(__file__).resolve().parent / "migrations"
+
+
+class Database:
+    """Thread-safe SQLite helper enforcing WAL mode, foreign keys, and versioned migrations."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path.resolve()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    def connect(self) -> sqlite3.Connection:
+        conn = sqlite3.connect(
+            str(self.db_path),
+            timeout=15.0,
+            check_same_thread=False,
+        )
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA busy_timeout = 10000;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        return conn
+
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        conn = self.connect()
+        try:
+            yield conn
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def run_migrations(self, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
+        """Apply any pending numbered *.sql migrations atomically and return applied versions."""
+        applied_now: list[str] = []
+        with self.transaction() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                );
+                """
+            )
+            existing = {
+                row["version"]
+                for row in conn.execute("SELECT version FROM schema_migrations").fetchall()
+            }
+
+            migration_files = sorted(migrations_dir.glob("*.sql"))
+            for sql_file in migration_files:
+                version = sql_file.stem
+                if version in existing:
+                    continue
+                sql_script = sql_file.read_text(encoding="utf-8")
+                conn.executescript(sql_script)
+                conn.execute("PRAGMA foreign_keys = ON;")
+                conn.execute(
+                    "INSERT INTO schema_migrations (version) VALUES (?)",
+                    (version,),
+                )
+                applied_now.append(version)
+
+        return applied_now
+
+    def current_migration_version(self) -> str | None:
+        with self.transaction() as conn:
+            row = conn.execute(
+                "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1"
+            ).fetchone()
+            return str(row["version"]) if row else None
+
+    def ping(self) -> bool:
+        with self.transaction() as conn:
+            row = conn.execute("SELECT 1 AS ok").fetchone()
+            return bool(row and row["ok"] == 1)

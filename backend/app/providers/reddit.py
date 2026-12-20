@@ -1,0 +1,323 @@
+"""RedditVisualProvider — pulls top visual posts from configured subreddits and resolves candidate names."""
+
+from __future__ import annotations
+
+import html
+import logging
+import re
+import time
+from typing import Any
+
+from app.providers._http import AsyncRequestFn, request_json
+from app.providers.base import (
+    ExternalIdRef,
+    MetadataProvider,
+    ProviderProfile,
+    ProviderRegistry,
+    ProviderSearchResult,
+)
+from app.providers.config_store import ProviderConfigStore
+
+logger = logging.getLogger("centerfold.providers.reddit")
+
+_BRACKET_RE = re.compile(r"[\[\(\{][^\]\)\}]*[\]\)\}]")
+_LEADING_NOISE_RE = re.compile(
+    r"(?i)^(?:the\s+gorgeous|beautiful|stunning|classic|vintage|happy\s+birthday\s+to|actor|actress|model)\s+"
+)
+_SPLIT_DELIMITERS_RE = re.compile(
+    r"(?i)\s*(?:[-–—|:/,]|(?:\s+(?:in|at|for|by|on|from|during|wearing|attending|poses|photographed|circa|as)\s+))"
+)
+_NAME_TOKENS_RE = re.compile(r"\b[A-Z][A-Za-z'\.-]+(?:\s+(?:de|la|del|van|von|di|da|le|Mc|Mac)?[A-Z][A-Za-z'\.-]+){1,2}\b")
+_STOP_WORDS = frozenset({
+    "Playboy", "Vogue", "Maxim", "Esquire", "Instagram", "Twitter", "Reddit",
+    "Photo", "Shoot", "Editorial", "Cover", "Magazine", "Red Carpet", "Met Gala",
+    "Sports Illustrated", "New York", "Los Angeles", "Cannes", "Oscars", "Hollywood",
+})
+
+
+def extract_candidate_name(post_title: str) -> str | None:
+    """
+    Extract a clean candidate person name from a Reddit post title.
+    Examples:
+      "Pamela Anderson in Playboy (December 1999)" -> "Pamela Anderson"
+      "[1995] Monica Bellucci - Photoshoot by Fabrizio Ferri" -> "Monica Bellucci"
+      "Ana de Armas at Cannes Film Festival" -> "Ana de Armas"
+    """
+    if not post_title or not post_title.strip():
+        return None
+
+    cleaned = html.unescape(post_title).strip()
+    cleaned = _BRACKET_RE.sub(" ", cleaned)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" -–—|:/,.\"'")
+    cleaned = _LEADING_NOISE_RE.sub("", cleaned).strip()
+
+    head = _SPLIT_DELIMITERS_RE.split(cleaned, maxsplit=1)[0].strip(" -–—|:/,.\"'")
+    if head:
+        words = head.split()
+        if 2 <= len(words) <= 4 and all(len(w) <= 24 for w in words):
+            candidate = " ".join(words)
+            if candidate not in _STOP_WORDS and not any(ch.isdigit() for ch in candidate):
+                return candidate
+
+    match = _NAME_TOKENS_RE.search(cleaned)
+    if match:
+        candidate = match.group(0).strip()
+        if candidate not in _STOP_WORDS:
+            return candidate
+
+    return None
+
+
+def _extract_reddit_image(post: dict[str, Any]) -> str | None:
+    url = str(post.get("url_overridden_by_dest") or post.get("url") or "").strip()
+    lower = url.lower()
+    if lower.endswith((".jpg", ".jpeg", ".png", ".webp")):
+        return url
+
+    # Check Reddit preview image
+    preview = post.get("preview")
+    if isinstance(preview, dict):
+        images = preview.get("images")
+        if isinstance(images, list) and images:
+            first = images[0]
+            if isinstance(first, dict):
+                resolutions = first.get("resolutions") or []
+                if isinstance(resolutions, list) and resolutions:
+                    best = resolutions[-1]
+                    if isinstance(best, dict) and isinstance(best.get("url"), str):
+                        return html.unescape(best["url"])
+                source = first.get("source")
+                if isinstance(source, dict) and isinstance(source.get("url"), str):
+                    return html.unescape(source["url"])
+
+    # Check Reddit gallery media_metadata
+    media_meta = post.get("media_metadata")
+    if isinstance(media_meta, dict):
+        for item in media_meta.values():
+            if not isinstance(item, dict):
+                continue
+            src = item.get("s")
+            if isinstance(src, dict) and isinstance(src.get("u"), str):
+                return html.unescape(src["u"])
+
+    thumb = str(post.get("thumbnail") or "").strip()
+    if thumb.startswith(("https://", "http://")):
+        return html.unescape(thumb)
+    return None
+
+
+class RedditVisualProvider(MetadataProvider):
+    """
+    Visual discovery feed pulling top weekly posts from user-configured subreddits,
+    extracting candidate person names from titles, and resolving them against enabled
+    metadata providers (TMDB / StashDB) when available.
+    """
+
+    provider_key = "reddit"
+    display_name = "Reddit Visual Feed"
+    category = "reddit"
+    supports_trending = True
+
+    def __init__(
+        self,
+        config_store: ProviderConfigStore,
+        *,
+        registry: ProviderRegistry | None = None,
+        http_request: AsyncRequestFn | None = None,
+    ) -> None:
+        self.config_store = config_store
+        self.registry = registry
+        self._http_request = http_request
+        # Lightweight TTL cache (name_lower -> (timestamp, resolved_result_or_None))
+        self._resolve_cache: dict[str, tuple[float, ProviderSearchResult | None]] = {}
+        # Remember recently fetched posts so get_profile(post_id) can construct a clean fallback
+        self._post_cache: dict[str, ProviderSearchResult] = {}
+
+    def _cfg(self) -> dict[str, Any]:
+        return self.config_store.get_internal("reddit")
+
+    def is_enabled(self) -> bool:
+        return bool(self._cfg().get("enabled", True))
+
+    def is_configured(self) -> bool:
+        subs = self._cfg().get("subreddits") or []
+        return len(subs) > 0
+
+    async def _get(self, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        if self._http_request is not None:
+            return await self._http_request("GET", url, None, params, None)
+        return await request_json("GET", url, params=params)
+
+    async def _resolve_candidate(self, candidate_name: str) -> ProviderSearchResult | None:
+        if self.registry is None or not candidate_name:
+            return None
+
+        key = candidate_name.strip().lower()
+        now = time.monotonic()
+        cached = self._resolve_cache.get(key)
+        if cached is not None and (now - cached[0]) < 1800:
+            return cached[1]
+
+        results, _ = await self.registry.search_all(
+            candidate_name,
+            limit=2,
+            exclude_keys={"reddit"},
+        )
+        best = results[0] if results else None
+        self._resolve_cache[key] = (now, best)
+        return best
+
+    async def _build_card_from_post(self, post: dict[str, Any], subreddit: str) -> ProviderSearchResult | None:
+        post_id = str(post.get("id") or "").strip()
+        title = html.unescape(str(post.get("title") or "")).strip()
+        if not post_id or not title or post.get("stickied"):
+            return None
+
+        image_url = _extract_reddit_image(post)
+        if not image_url:
+            return None
+
+        permalink = str(post.get("permalink") or "").strip()
+        post_url = f"https://www.reddit.com{permalink}" if permalink.startswith("/") else f"https://redd.it/{post_id}"
+
+        candidate = extract_candidate_name(title)
+        resolved = await self._resolve_candidate(candidate) if candidate else None
+
+        display_name = resolved.display_name if resolved else (candidate or title[:64])
+        aliases = list(resolved.aliases) if resolved else []
+        country = resolved.country if resolved else None
+        summary_bits = [f"r/{subreddit}"]
+        if resolved:
+            summary_bits.append(f"matched via {resolved.provider.upper()}")
+        score = int(post.get("score") or 0)
+        if score > 0:
+            summary_bits.append(f"{score:,} pts")
+
+        card = ProviderSearchResult(
+            provider="reddit",
+            category="reddit",
+            external_id=post_id,
+            display_name=display_name,
+            aliases=aliases,
+            thumbnail_url=image_url,
+            country=country,
+            summary=" · ".join(summary_bits),
+            url=post_url,
+            source_urls=[post_url],
+            subreddit=subreddit,
+            post_title=title,
+            score=score,
+            resolved_provider=resolved.provider if resolved else None,
+            resolved_external_id=resolved.external_id if resolved else None,
+        )
+        self._post_cache[post_id] = card
+        return card
+
+    async def get_trending(self, page: int = 1) -> list[ProviderSearchResult]:
+        cfg = self._cfg()
+        subreddits: list[str] = list(cfg.get("subreddits") or [])
+        timeframe = str(cfg.get("timeframe") or "week")
+        per_sub = max(2, min(int(cfg.get("posts_per_subreddit") or 10), 25))
+        if not subreddits:
+            return []
+
+        # Slice subreddits slightly on page > 1 or fetch larger limit & paginate
+        fetch_limit = min(50, per_sub * max(1, int(page)))
+        start_idx = (max(1, int(page)) - 1) * per_sub
+
+        cards: list[ProviderSearchResult] = []
+        for sub in subreddits[:8]:
+            try:
+                data = await self._get(
+                    f"https://www.reddit.com/r/{sub}/top.json",
+                    params={"t": timeframe, "limit": fetch_limit, "raw_json": 1},
+                )
+            except Exception as exc:
+                logger.warning("Reddit fetch failed for r/%s: %s", sub, exc)
+                continue
+
+            children = ((data.get("data") or {}).get("children") or [])[start_idx : start_idx + per_sub]
+            for child in children:
+                post = child.get("data") if isinstance(child, dict) else None
+                if not isinstance(post, dict):
+                    continue
+                card = await self._build_card_from_post(post, sub)
+                if card is not None:
+                    cards.append(card)
+
+        cards.sort(key=lambda c: c.score or 0, reverse=True)
+        return cards
+
+    async def search(self, name: str, limit: int = 12) -> list[ProviderSearchResult]:
+        query = (name or "").strip()
+        subreddits: list[str] = list(self._cfg().get("subreddits") or [])
+        if not query or not subreddits:
+            return []
+
+        cards: list[ProviderSearchResult] = []
+        per_sub = max(2, min(limit, 8))
+        for sub in subreddits[:4]:
+            try:
+                data = await self._get(
+                    f"https://www.reddit.com/r/{sub}/search.json",
+                    params={
+                        "q": query,
+                        "restrict_sr": "1",
+                        "sort": "top",
+                        "t": "year",
+                        "limit": per_sub,
+                        "raw_json": 1,
+                    },
+                )
+            except Exception as exc:
+                logger.warning("Reddit search failed for r/%s (%s): %s", sub, query, exc)
+                continue
+
+            for child in (data.get("data") or {}).get("children") or []:
+                post = child.get("data") if isinstance(child, dict) else None
+                if not isinstance(post, dict):
+                    continue
+                card = await self._build_card_from_post(post, sub)
+                if card is not None:
+                    cards.append(card)
+                if len(cards) >= limit:
+                    return cards
+        return cards
+
+    async def get_profile(self, external_id: str) -> ProviderProfile | None:
+        cached = self._post_cache.get(str(external_id or "").strip())
+        if cached is None:
+            return None
+
+        # If this Reddit post resolved to TMDB or StashDB, delegate to that provider and append the Reddit post URL!
+        if cached.resolved_provider and cached.resolved_external_id and self.registry is not None:
+            resolved_provider = self.registry.get(cached.resolved_provider)
+            if resolved_provider is not None:
+                enriched = await resolved_provider.get_profile(cached.resolved_external_id)
+                if enriched is not None:
+                    if cached.url and cached.url not in enriched.source_urls:
+                        enriched.source_urls = [cached.url, *enriched.source_urls]
+                    if not enriched.avatar_url and cached.thumbnail_url:
+                        enriched.avatar_url = cached.thumbnail_url
+                    return enriched
+
+        return ProviderProfile(
+            provider="reddit",
+            category="reddit",
+            external_id=cached.external_id,
+            display_name=cached.display_name,
+            aliases=list(cached.aliases),
+            bio=f"Discovered via r/{cached.subreddit}: {cached.post_title or ''}".strip(),
+            country=cached.country,
+            avatar_url=cached.thumbnail_url,
+            cover_url=cached.thumbnail_url,
+            external_ids=[
+                ExternalIdRef(
+                    provider="reddit_post",
+                    external_id=cached.external_id,
+                    url=cached.url,
+                )
+            ],
+            source_urls=list(cached.source_urls),
+            raw_metadata={"subreddit": cached.subreddit, "post_title": cached.post_title},
+        )

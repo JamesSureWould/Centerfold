@@ -1,0 +1,2310 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="color-scheme" content="light dark">
+<script>
+// GA4 runs through Google Tag Manager (see documentation/analytics-events.md). The GTM Google tag ignores
+// gtag('event') commands, so events go to GTM as one custom event, 'bp_ga4', which the GTM tag
+// "GA4 - Site events" forwards to GA4 with ga4_event as the name and ga4_params.* as parameters.
+window.dataLayer = window.dataLayer || [];
+// Read by GTM before it loads, so the first page_view already carries them: {{DLV - content_group}} and
+// {{user_id}} on the Google tag, {{DLV - login_status}} as a user property.
+dataLayer.push({"content_group":"profile","login_status":"logged_out"});
+// On login or logout without a page load: set or clear user_id (null clears it) and login_status.
+window.bpGa4SetUser = function (uid) {
+	uid = parseInt(uid, 10);
+	dataLayer.push(uid > 0 ? {'user_id': String(uid), 'login_status': 'logged_in'} : {'user_id': null, 'login_status': 'logged_out'});
+};
+function bpGa4Push(name, params, extra) {
+	// GA4 limits: event names up to 40 characters, parameter values up to 100.
+	var clean = {};
+	for (var key in (params || {})) {
+		var v = params[key];
+		if (v === undefined || v === null || v === '') { continue; }
+		clean[key] = (typeof v === 'string') ? v.slice(0, 100) : v;
+	}
+	// Clear the previous event's params first: GTM merges pushes, so they would otherwise carry over.
+	dataLayer.push({'ga4_params': null});
+	var msg = {'event': 'bp_ga4', 'ga4_event': String(name).slice(0, 40), 'ga4_params': clean};
+	for (var k in extra) { msg[k] = extra[k]; }
+	dataLayer.push(msg);
+}
+// The one way page scripts send a GA4 event: bpTrack('event_name', {param: value}). A new param also needs
+// a row in the GTM tag and a custom dimension in GA4.
+window.bpTrack = function (name, params) { bpGa4Push(name, params); };
+// For an event right before the page navigates away: run next() once GTM has sent it, or after 800ms at the
+// latest (ad blockers, GTM not loaded), so the navigation never waits long and never gets stuck.
+window.bpTrackThen = function (name, params, next) {
+	var done = false;
+	function go() { if (!done) { done = true; next(); } }
+	bpGa4Push(name, params, {'eventCallback': go, 'eventTimeout': 800});
+	setTimeout(go, 800);
+};
+// link_domain and link_url for a clicked link: the domain without www., and the URL without its query string
+// or fragment (those carry click ids and tokens). A /visit/ redirect is resolved to the site behind it.
+window.bpLinkParams = function (href) {
+	var u;
+	try { u = new URL(href, location.href); } catch (x) { return {}; }
+	var m = /^\/visit\/([A-Za-z0-9_-]+)\//.exec(u.pathname);
+	if (u.host === location.host && m) {
+		try { u = new URL(atob(m[1].replace(/-/g, '+').replace(/_/g, '/'))); } catch (x) { /* keep the /visit/ URL */ }
+	}
+	return {'link_domain': u.hostname.replace(/^www\./, ''), 'link_url': u.origin + u.pathname};
+};
+window.bpProfileSlug = "Sofia_Gomez";
+// Clicks on first-party sponsor redirects: /ofclick (OnlyFans campaigns) and /visit/ (ad-blocked hosts),
+// and on paid header icons and sidebar banners (data-promo).
+// GA4's own outbound-click tracking cannot see these because they stay on our domain until the redirect.
+// Also the profile social icons (proficon_click) and the header menus (navbar_link_click).
+(function () {
+	// Where on the page an affiliate link sits.
+	function placement(a) {
+		var el = a.closest('[data-placement]');
+		if (el) { return el.getAttribute('data-placement'); }
+		el = a.closest('[data-promo]');
+		if (el) { return el.getAttribute('data-promo'); }
+		if (a.id === 'bp-wlc') { return 'welcome_banner'; }
+		if (a.closest('[data-sponsored-campaign]')) { return 'sponsored_thumb'; }
+		if (a.classList.contains('outlink')) { return 'profile_links'; }
+		if (a.classList.contains('proficon')) { return 'profile_icon'; }
+		return 'content';
+	}
+	// Visible text of a menu link, without notification counts.
+	function linkText(a) {
+		var t = '';
+		for (var i = 0; i < a.childNodes.length; i++) {
+			var n = a.childNodes[i];
+			if (n.nodeType === 3) { t += n.nodeValue; }
+			else if (n.nodeType === 1 && !/\bnav-notification/.test(n.className)) { t += n.textContent || n.getAttribute('alt') || ''; }
+		}
+		return t.replace(/\s+/g, ' ').trim();
+	}
+	function affiliate(a, u) {
+		// Paid placements that link straight to the sponsor (header icons, sidebar banner): the container's
+		// data-promo names the placement and the clicked domain names the sponsor.
+		var promo = a.closest('[data-promo]');
+		if (promo && u.host !== location.host && /^https?:$/.test(u.protocol)) {
+			var pp = window.bpLinkParams(a.href);
+			pp.link_type = promo.getAttribute('data-promo');
+			pp.sponsor_campaign = pp.link_domain;
+			pp.placement = placement(a);
+			window.bpTrack('affiliate_click', pp);
+			return true;
+		}
+		if (u.host !== location.host) { return false; }
+		var m = /^\/(visit\/|ofclick$|onlyfansclick\d*\.php$)/.exec(u.pathname);
+		if (!m) { return false; }
+		var p = window.bpLinkParams(a.href);
+		p.link_type = m[1] === 'visit/' ? 'visit' : 'ofclick';
+		if (p.link_type === 'ofclick') {
+			// The campaign's own link is only known server-side; keep the campaign, drop the click id and check.
+			p.link_domain = 'onlyfans.com';
+			p.link_url = u.origin + u.pathname + (u.searchParams.get('c') ? '?c=' + u.searchParams.get('c') : '');
+		}
+		var campaign = a.closest('[data-sponsored-campaign]');
+		if (campaign) { p.sponsor_campaign = campaign.getAttribute('data-sponsored-campaign'); }
+		if (a.classList.contains('namelink')) { p.link_part = 'name'; } else if (a.classList.contains('img')) { p.link_part = 'image'; }
+		p.placement = placement(a);
+		window.bpTrack('affiliate_click', p);
+		return true;
+	}
+	function onClick(e) {
+		if (e.type === 'auxclick' && e.button !== 1) { return; }
+		var a = (e.target && e.target.closest) ? e.target.closest('a[href]') : null;
+		if (!a) { return; }
+		var u;
+		try { u = new URL(a.href, location.href); } catch (x) { return; }
+		// Header menus (main menu and account dropdown). data-track-url replaces a URL with a username in it.
+		if (a.closest('#mainmenu, #personalmenu')) {
+			var href = a.getAttribute('href') || '';
+			if (href !== '' && href !== '#') {
+				window.bpTrack('navbar_link_click', {'link_text': linkText(a), 'link_url': a.getAttribute('data-track-url') || (u.host === location.host ? u.pathname : u.origin + u.pathname)});
+			}
+		}
+		// Profile social icons: which network, on which profile. One event per click, also when the icon goes
+		// through /ofclick (that click is an affiliate_click as well, a different event).
+		if (a.classList.contains('proficon')) {
+			var net = '';
+			for (var i = 0; i < a.classList.length; i++) { if (a.classList[i] !== 'proficon') { net = a.classList[i]; break; } }
+			window.bpTrack('proficon_click', {'icon_type': net || 'unknown', 'profile_slug': window.bpProfileSlug || ''});
+		}
+		affiliate(a, u);
+	}
+	document.addEventListener('click', onClick, true);
+	document.addEventListener('auxclick', onClick, true);
+}());
+</script>
+<title>Sofia Gomez - Free pics, galleries & more at Babepedia</title><meta name="referrer" content="always"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="search" href="https://www.babepedia.com/opensearchdescription.xml" type="application/opensearchdescription+xml" title="Babepedia.com" />
+<meta name="description" content="Sofia Gomez has 20 pics and 1 link at Babepedia. Check out her biography &amp; photos now, and discover similar babes." />
+<meta name="keywords" content="Sofia Gomez,Sofia Gomez gallery,Sofia Gomez photos,Sofia Gomez pics" />
+<!-- Google Tag Manager -->
+<script>(function(w,d,s,l,i){w[l]=w[l]||[];w[l].push({'gtm.start':
+new Date().getTime(),event:'gtm.js'});var f=d.getElementsByTagName(s)[0],
+j=d.createElement(s),dl=l!='dataLayer'?'&l='+l:'';j.async=true;j.src=
+'https://www.googletagmanager.com/gtm.js?id='+i+dl;f.parentNode.insertBefore(j,f);
+})(window,document,'script','dataLayer','GTM-KLP8ZCH');</script>
+<!-- End Google Tag Manager --><link rel="preconnect" href="https://fonts.gstatic.com">
+<link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+<link rel="preload" href="https://ajax.googleapis.com/ajax/libs/jquery/3.7.1/jquery.min.js" as="script" crossorigin="anonymous">
+<link rel="preload" href="https://cdnjs.cloudflare.com/ajax/libs/jqueryui/1.14.2/jquery-ui.min.js" as="script" crossorigin="anonymous">
+<link rel="preload" href="//cdnjs.cloudflare.com/ajax/libs/jquery.lazy/1.7.11/jquery.lazy.min.js" as="script" crossorigin="anonymous">
+<link rel="preload" href="/mmenu/mmenu-light.js" as="script"><link rel="preload" href="/allpages.js?v=12" as="script"><link rel="preload" href="/fancybox6/fancybox/fancybox.umd.js" as="script">
+<link rel="preload" href="/fancybox6/fancybox/fancybox.css" as="style"><link rel="preload" href="/style2020.css?v=5" as="style">
+<link rel="preload" href="https://fonts.googleapis.com/css2?family=Lobster&family=Open+Sans&family=Roboto+Slab&display=swap" as="style" crossorigin="anonymous" crossorigin="anonymous">
+<link rel="preload" href="/mmenu/mmenu-light.css" as="style">
+<link rel="preload" href="https://cdnjs.cloudflare.com/ajax/libs/jqueryui/1.14.2/themes/humanity/jquery-ui.min.css" as="style" crossorigin="anonymous">
+<link rel="shortcut icon" type="image/vnd.microsoft.icon" href="/favicon.ico" />
+<link rel="icon" sizes="192x192" href="/touch-icon-192x192.png">
+<link rel="apple-touch-icon-precomposed" sizes="180x180" href="/apple-touch-icon-180x180.png">
+<link rel="apple-touch-icon-precomposed" sizes="152x152" href="/apple-touch-icon-152x152.png">
+<link rel="apple-touch-icon-precomposed" sizes="120x120" href="/apple-touch-icon-120x120.png">
+<link rel="apple-touch-icon-precomposed" sizes="76x76" href="/apple-touch-icon-76x76.png">
+<link rel="apple-touch-icon-precomposed" href="/apple-touch-icon.png">
+<link rel="sitemap" type="application/xml" title="Sitemap" href="/sitemap.xml" />
+<style type="text/css">@font-face{font-family:'Lobster Arial Fallback';src:local(Arial);size-adjust:85%;ascent-override:113%;descent-override:31%;line-gap-override:4%}@font-face{font-family:'Open Sans Arial Fallback';src:local(Arial);size-adjust:104%;ascent-override:104%;descent-override:24%;line-gap-override:normal}#lslabel,form#search label{position:absolute;top:-10000px;left:-10000px}aside .sidebar_block a.button{width:146px;height:21px;margin:5px 7px;padding:.4em 1em;display:inline-block;border:1px solid #cdc3b7;font-size:1.1em;line-height:normal}body{background:#f7ebe2;color:#272727;font-family:"Open Sans",'Open Sans Arial Fallback',sans-serif}header{background:url(/images/bg2020.png) repeat-x}nav button{font-family:"Open Sans",'Open Sans Arial Fallback',sans-serif}h1{font-family:"Lobster",'Adjusted Arial Fallback'}#content h2,.ui-widget,footer,h2{font-family:"Roboto Slab"}a{color:#ab520b}a:hover{color:#bb5c0f}body{margin:0;--header-height:80px}.header{position:fixed;top:0;left:0;right:0;z-index:100;opacity:1;height:var(--header-height)}.parent{display:grid;grid-template-columns:200px 1fr 200px;margin-top:var(--header-height);grid-template-areas:"a b c" "d d d"}.left_side{grid-area:a}main{grid-area:b;width:auto}.right_side{grid-area:c}footer{grid-area:d}.left_side{position:sticky;top:var(--header-height);width:195px}main{margin:15px}.right_side{position:sticky;top:var(--header-height);width:195px}footer{color:#fff;min-height:448px;background-color:#444}footer ul{list-style:none}footer ul li{color:#fff}footer h3{font-size:15pt;font-weight:400;text-shadow:1px 1px 1px #000;color:#ff973c}footer ul li a{color:#ccc!important;text-decoration:none;line-height:21pt;text-shadow:1px 1px 1px #000;font-size:13pt}footer .ft-main{justify-content:space-around;padding:1.25rem 1.875rem;display:flex;flex-wrap:wrap}footer .ft-main-item{padding:1.25rem;min-width:12.5rem}footer .ft-legal{padding:.9375rem 1.875rem;background-color:#333}footer .ft-legal-list{width:100%;display:flex;flex-wrap:wrap}footer .ft-legal-list li{margin:.125rem .625rem;white-space:nowrap;text-shadow:1px 1px 1px #000}footer .ft-legal-list li:nth-last-child(2){flex:1}#logo{height: 80px;width: 205px;}#dropdown2{position:relative}.dropdown2-link{position:relative;display:inline-block}.nav-notification-dot{position:absolute;top:5px;right:4px;width:10px;height:10px;border-radius:50%;background:#d33;border:2px solid #f7ebe2;box-sizing:border-box}.nav-notification-badge{display:inline-block;min-width:18px;padding:0 6px;margin-left:6px;border-radius:999px;background:#d33;color:#fff;font-size:11px;line-height:18px;text-align:center;font-weight:700;box-sizing:border-box}@media screen and (max-width: 1040px) { #mainmenu:not(.mm-spn) { display:none } }</style>    
+<link href="https://fonts.googleapis.com/css2?family=Lobster&family=Open+Sans&family=Roboto+Slab&display=swap" rel="stylesheet" crossorigin="anonymous">
+<link rel="stylesheet" type="text/css" href="/style2020.css?v=5"/>
+<style type='text/css'>
+.fancybox__backdrop::after {
+  content: '';
+  position: absolute;
+  width: 10%;
+  height: 10%;
+  filter: blur(2px);
+  left: 50%;
+  top: 50%;
+  transform: scale(11);
+  opacity: 0.3;
+  background-image: var(--bg-image);
+  background-size: cover;
+  background-repeat: no-repeat;
+  background-position: center center;
+}
+
+.fancybox__container {
+  --f-toolbar-padding: 16px;
+  --f-arrow-border-radius: 50%;
+  --f-arrow-color: white;
+  --f-arrow-svg-width: 22px;
+  --f-arrow-svg-height: 22px;
+}
+
+.f-carousel__toolbar {
+  --f-button-border-radius: 50%;
+  --f-button-color: white;
+}
+.f-button,.f-counter { background: none !important }
+.f-button svg,.f-counter { filter: drop-shadow(0px 3px 3px rgba(0, 0, 0, 1)); }
+
+#aliasinfobtn { height: 28px;vertical-align: bottom; cursor: pointer }
+#aliasinfo { display: none; margin: 5px; padding: 5px; background-color: floralwhiteaf0; border: 1px solid #f69444; }
+::highlight(notification-comment) { background: #fff38a; color: inherit; }
+.notification-target-highlight { background: #fff38a !important; box-shadow: 0 0 0 3px #fff38a; transition: background-color 0.2s ease; }
+.notification-commentbox-highlight { box-shadow: 0 0 0 3px #fff38a; }
+.lightsoff ::highlight(notification-comment) { background: #8a5a12; color: #fffaf0; }
+.lightsoff .notification-target-highlight { background: #8a5a12 !important; color: #fffaf0; box-shadow: 0 0 0 3px #d87523; }
+.lightsoff .notification-commentbox-highlight { box-shadow: 0 0 0 3px #d87523; }
+.commentpaging-toolbar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin: 0 0 10px; }
+.commentpaging-toolbar select { margin-left: 4px; }
+.commentpagination { display: flex; flex-wrap: wrap; gap: 6px; margin: 15px 0 5px; }
+.commentpagination button, .commentpagination .gap { padding: 5px 10px; border: 1px solid #ccc; border-radius: 3px; background: none; color: inherit; font: inherit; cursor: pointer; }
+.commentpagination .gap { border-color: transparent; }
+.commentpagination button.active { background-color: #ab520b; border-color: #ab520b; color: #fffaf0; cursor: default; }
+.commentpagination button:not(.active):hover { background-color: #f5f5f5; }
+.lightsoff .commentpagination button { border-color: #666; }
+.lightsoff .commentpagination button:not(.active):hover { background-color: #363333; }
+.lightsoff .commentpagination button.active { background-color: #d87523; border-color: #d87523; }
+#babecomments.loading { opacity: 0.5; pointer-events: none; }
+.lightsoff #aliasinfo { background-color: #363333 }
+.lightsoff .rating-box small { color: #aaa; }
+.lightsoff #personal-info-block, .lightsoff .left-column, .lightsoff #gallery img, .lightsoff #profbox img, .lightsoff .prof img, .lightsoff .thumbnail img, .lightsoff .thumbshot { border: 1px solid #666; }
+.lightsoff .thumbshot.rated { border-bottom: 2px solid #ff4e00; }
+.aliassite { color: #6b6b6b; }
+.gallerybanner img { margin: 0 auto; display: block; max-width: 100% }
+.votetooltip {
+    position: absolute;
+    background-color: #333;
+    color: floralwhite;
+    padding: 8px;
+    border-radius: 4px;
+    font-size: 14px;
+    max-width: 300px;
+    word-wrap: break-word;
+    white-space: normal;
+    visibility: hidden;
+    opacity: 0;
+    transition: visibility 0.1s, opacity 0.1s ease-in-out;
+    z-index: 999;
+}
+
+.votetooltip::after {
+    content: '';
+    position: absolute;
+    bottom: 100%;
+    left: 50%;
+    margin-left: -5px;
+    border-width: 5px;
+    border-style: solid;
+    border-color: transparent transparent #333 transparent;
+}
+</style><meta property='og:locale' content='en_US'/>
+<meta property='og:title' content='Sofia Gomez - Free pics, galleries & more at Babepedia'/>
+<meta property='og:description' content='Sofia Gomez has 20 pics and 1 link at Babepedia. Check out her biography & photos now, and discover similar babes.'/>
+<meta property='og:url' content='https://www.babepedia.com/babe/Sofia_Gomez'/>
+<meta property='og:site_name' content='Babepedia'/>
+<meta property='og:type' content='profile'/>
+<meta property='profile:gender' content='female' /><meta property='og:image' content='https://www.babepedia.com/pics/Sofia%20Gomez_thumb3.jpg'/>
+<meta name='twitter:card' content='summary' />
+<meta name='twitter:site' content='@Babepedia' />
+<meta name='twitter:title' content='Sofia Gomez - Free pics, galleries & more at Babepedia'>
+<meta name='twitter:description' content='Sofia Gomez has 20 pics and 1 link at Babepedia. Check out her biography & photos now, and discover similar babes.'>
+<meta name='twitter:creator' content='babepedia.com'><meta name='twitter:image' content='https://www.babepedia.com/pics/Sofia%20Gomez_thumb3.jpg'/><link href='https://www.babepedia.com/babe/Sofia_Gomez' rel='canonical' /><style>
+.main-container {
+    display: flex;
+    gap: 0;
+    align-items: flex-start;
+}
+
+/* Left Column - Images and Social Icons */
+.left-column {
+    flex: 0 0 auto;
+}
+/* desktop css only */
+@media (min-width: 768px) {
+	.left-column {
+    /*border-radius: 6px;*/
+    border: 1px solid #ddd;
+    padding: 10px;
+    box-sizing: border-box;
+	}
+	.right-column {
+    box-sizing: border-box;
+	}
+}
+/* main is a grid item (style2020.css) that would otherwise grow to fit its widest content and make the whole page
+   scroll sideways: the photo strip on 681-768px screens, the two columns on 769-1150px screens */
+#content {
+    min-width: 0;
+}
+/* when the screen is too narrow for both columns (tablets in portrait, the sidebars), the info moves under the photos */
+@media (min-width: 769px) {
+	.main-container {
+    flex-wrap: wrap;
+	}
+	.right-column {
+    flex: 1 1 280px;
+    min-width: 0;
+	}
+}
+.rating-break {display: none;
+  flex-basis: 100%;
+  height: 0;
+}
+.rating-box a { text-decoration: none; } 
+#profbox2 {
+  display: flex;
+  gap: 3px;
+  align-items: flex-start;
+  flex-wrap: nowrap;
+}
+
+#profimg {
+  width: 250px;
+  height: 350px;
+  flex-shrink: 0;
+  border: 0;
+}
+#profimg img {
+  width: 250px;
+  height: 350px;
+  object-fit: cover;
+  /*border-radius: 6px 0 0 6px;*/
+}
+#profimg img, #profselect img {
+	box-sizing: border-box;
+	border: 1px solid #aaa;
+}
+#profimg a.noimgnew {
+	height: 350px;
+}
+#profimg a.noimgnew,#profselect a.noimgnew {
+	background-image: url('/images/photo-placeholder-new.png');
+    background-size: contain;
+}
+#profselect a.noimgnew {
+	background-image: url('/images/photo-placeholder-small-new.png');
+}
+#profselect a.noimgnew2 {
+	background-image: url('/images/photo-placeholder-small-new2.png');
+}
+#profselect a.noimgnew3 {
+	background-image: url('/images/photo-placeholder-small-new3.png');
+}
+body.lightsoff #profselect a.noimgnew {
+	background-image: url('/images/photo-placeholder-small-new-dark.png');
+}
+body.lightsoff #profselect a.noimgnew2 {
+	background-image: url('/images/photo-placeholder-small-new2-dark.png');
+}
+body.lightsoff #profselect a.noimgnew3 {
+	background-image: url('/images/photo-placeholder-small-new3-dark.png');
+}
+body.lightsoff .rating-box {
+	background: #363333;
+	border: 1px solid #666;
+}
+body.lightsoff #personal-info-block.collapsed::after {
+  background: linear-gradient(transparent, black);
+}
+body.lightsoff a.www,body.lightsoff a.tiktok,body.lightsoff a.x { filter: invert(1); }
+body.lightsoff a.pornhub { filter: invert(1) hue-rotate(180deg) saturate(1.3) brightness(1.25); }
+
+#profselect {
+  display: flex;
+  flex-direction: column;
+  height: 350px;
+  position: relative;
+  padding-right: 0px;
+  gap: 3px;
+  /*overflow: hidden;*/
+}
+#profselect a {
+  height: 114px;
+}
+#profselect img {
+  width: 80px;
+  height: 114px;
+}
+a img:hover {
+  filter: contrast(1.2);
+}
+#profselect img.thumb4 {
+  height: 116px;
+}
+#photo-count-overlay {
+  position: absolute;
+  bottom: 6px;
+  right: 6px;
+  font-size: 0.8rem;
+  padding: 3px 6px;
+  background: rgba(0,0,0,0.6);
+  color: floralwhite;
+  border-radius: 4px;
+}
+
+#profile-info {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  padding-left: 1rem;
+}
+#biotext { text-align: justify; }
+#name-block h1 { margin: 0px; }
+/* Babe Battles, last ten days: the still-in line under her name (bpBattlesProfileFieldHtml). */
+#name-block .bb-profile-field { margin: 6px 0 4px; }
+#name-block .bb-profile-field a { display: inline-block; max-width: 100%; padding: 3px 12px; border: 1px solid #f0c9a0; border-radius: 999px; background: #fff3e6; color: #8a4b12; font-size: 14px; font-weight: 600; text-decoration: none; }
+#name-block .bb-profile-field a:hover { border-color: #d9822b; }
+body.lightsoff #name-block .bb-profile-field a { border-color: #6b4a2c; background: #3a2c20; color: #ffcf9e; }
+#name-block p {
+  margin: 0.5rem 0 1rem;
+}
+#name-block #aka {
+	font-size: 22px;
+}
+
+.ratings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.rating-box {
+  flex: 0 1 120px;
+  background: floralwhite;
+  border: 1px solid #ddd;
+  /*border-radius: 6px;*/
+  text-align: center;
+  padding: 0.5rem;
+}
+.rating-box strong,.rating-box div {
+  display: block;
+  font-size: 1.4rem;
+}
+.rating-box small {
+  font-size: 0.8rem;
+  color: #666;
+}
+
+.rating-user {
+    cursor: pointer;
+    transition: all 0.2s ease;
+    position: relative;
+    overflow: hidden;
+}
+
+.rating-user::before {
+    content: '';
+    position: absolute;
+    top: 0;
+    left: -100%;
+    width: 100%;
+    height: 100%;
+    background: linear-gradient(90deg, transparent, rgba(255,255,255,0.4), transparent);
+    transition: left 0.5s;
+}
+
+.rating-user:hover {
+    background: #f0f8ff;
+    border-color: #4a90e2;
+    transform: translateY(-1px);
+    box-shadow: 0 2px 8px rgba(0,0,0,0.1);
+}
+
+.rating-user:hover::before {
+    left: 100%;
+}
+
+.rating-user .rating-display {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 2px;
+}
+
+.rating-user .star-icon {
+    font-size: 1.8rem;
+    color: #f5c518;
+    text-shadow: 0 1px 2px rgba(0,0,0,0.2);
+}
+
+.rating-user .your-rating {
+    font-size: 0.75rem;
+    color: #666;
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+/* Modal Styles */
+.vote-modal {
+    display: none;
+    position: fixed;
+    z-index: 1000;
+    left: 0;
+    top: 0;
+    width: 100%;
+    height: 100%;
+    background-color: rgba(0, 0, 0, 0.7);
+    backdrop-filter: blur(3px);
+}
+
+.vote-modal-content {
+    background-color: floralwhite;
+    margin: 5% auto;
+    padding: 0;
+    /*border-radius: 12px;*/
+    width: 90%;
+    max-width: 600px;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+    animation: modalSlideIn 0.3s ease-out;
+    overflow: hidden;
+}
+
+@keyframes modalSlideIn {
+    from {
+        opacity: 0;
+        transform: translateY(-50px) scale(0.9);
+    }
+    to {
+        opacity: 1;
+        transform: translateY(0) scale(1);
+    }
+}
+
+.vote-modal-header {
+    background-color: #EA7728;
+    padding: 20px;
+    text-align: center;
+    position: relative;
+}
+
+.vote-modal-header h2 {
+    margin: 0;
+    font-size: 1.4rem;
+    font-weight: bold;
+    color:white !important; 
+}
+
+.vote-modal-header p {
+    margin: 5px 0 0;
+    opacity: 0.8;
+    font-size: 0.9rem;
+}
+
+.close-modal {
+    position: absolute;
+    right: 15px;
+    top: 50%;
+    transform: translateY(-50%);
+    background: none;
+    border: none;
+    font-size: 1.5rem;
+    cursor: pointer;
+    color: #000;
+    opacity: 0.6;
+    transition: opacity 0.2s;
+}
+
+.close-modal:hover {
+    opacity: 1;
+}
+
+.vote-modal-body {
+    padding: 30px;
+    text-align: center;
+}
+
+.star-rating {
+    display: flex;
+    justify-content: center;
+    gap: 3px;
+    margin: 20px 0 30px;
+    flex-wrap: wrap;
+}
+
+.star-button {
+    background: none;
+    border: none;
+    font-size: 2.5rem;
+    cursor: pointer;
+    color: #ddd;
+    transition: all 0.2s ease;
+    position: relative;
+    padding: 5px;
+    border-radius: 50%;
+}
+
+.star-button:hover {
+    transform: scale(1.2);
+    background: rgba(245, 197, 24, 0.1);
+}
+
+.star-button.active,
+.star-button.hover-active {
+    color: #f5c518;
+    text-shadow: 0 0 10px rgba(245, 197, 24, 0.5);
+}
+
+.rating-text {
+    font-size: 1.2rem;
+    margin: 20px 0;
+    height: 30px;
+    color: #333;
+    font-weight: 500;
+}
+
+.vote-actions {
+    display: flex;
+    gap: 15px;
+    justify-content: center;
+    margin-top: 30px;
+    flex-direction: column;
+}
+
+.vote-btn {
+    padding: 12px 24px;
+    border: none;
+    border-radius: 6px;
+    font-weight: bold;
+    cursor: pointer;
+    transition: all 0.2s;
+    font-size: 1rem;
+}
+
+.vote-btn.primary {
+    background: #4a90e2;
+    color: white;
+}
+
+.vote-btn.primary:hover {
+    background: #357abd;
+    transform: translateY(-1px);
+}
+
+.vote-btn.primary:disabled {
+    background: #ccc;
+    cursor: not-allowed;
+    transform: none;
+}
+
+.vote-btn.secondary {
+    background: #f0f0f0;
+    color: #666;
+    border: 1px solid #ddd;
+}
+
+.vote-btn.secondary:hover {
+    background: #e0e0e0;
+}
+
+.vote-btn.danger {
+    background: #dc3545;
+    color: white;
+}
+
+.vote-btn.danger:hover {
+    background: #c82333;
+}
+
+.loading-spinner {
+    display: none;
+    width: 20px;
+    height: 20px;
+    border: 2px solid #f3f3f3;
+    border-top: 2px solid #4a90e2;
+    border-radius: 50%;
+    animation: spin 1s linear infinite;
+    margin: 0 auto;
+}
+
+@keyframes spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+#personal-info-block {
+  padding: 0px 10px 20px 10px;
+  /*border-radius: 6px;*/
+  border: 1px solid #ddd;
+  font-size: 14px;
+  position: relative;
+  overflow: hidden;
+  transition: height 0.4s ease-in-out;
+  margin-top: 15px;
+}
+
+#personal-info-block h2 {
+  margin-top: 5px;
+  padding-top: 0px;
+  font-size: 26px
+}
+#name-block #aliasinfo 
+{
+	border: 1px solid #ddd;
+	margin-left: 0px;
+	margin-right: 0px;
+}
+#personal-info-block.collapsed::after {
+    content: '';
+    position: absolute;
+    bottom: 0px;
+    left: 0px;
+    right: 0px;
+    height: 120px;
+    background: linear-gradient(transparent, rgba(247, 235, 226, 1));
+    pointer-events: none;
+    transition: opacity 0.4s ease;
+}
+
+#personal-info-block.expanded::after {
+    opacity: 0;
+}
+
+#profile-info h3 {
+    margin-top: 0;
+    font-size: 16px;
+    font-weight: bold;
+}
+
+.info-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 3px;
+}
+#personal-info-block .info-title { flex-basis: 100%; max-width: 100%; }
+#personal-info-block .info-title:not(:first-child) {
+		border-top: 1px solid #ddd;
+}
+
+#personal-info-block .info-title h3 { padding: 0px }
+
+.info-grid > div {
+  flex: 1 1 calc(50% - 1.5px); 
+  /*max-width: calc(50% - 1.5px);*/
+  min-width: min(300px, 100%);
+}
+
+.extra-info {
+    transition: max-height 0.4s ease-in-out, opacity 0.4s ease;
+    overflow: hidden;
+}
+
+.extra-info.hidden {
+    max-height: 0;
+    opacity: 0;
+}
+
+.extra-info.visible {
+    max-height: 1000px;
+    opacity: 1;
+}
+
+.extra-info.hidden {
+  display: none;
+}
+#toggle-info-btn,#show-more-btn{
+    background: #d2452d;
+    border: none;
+    color: white;
+    cursor: pointer;
+    padding: 10px 40px;
+    transition: transform 0.2s ease;
+    font-size: 1.1em;
+    font-family: 'Roboto Slab', Verdana, sans-serif;
+}
+#toggle-info-btn {
+    z-index: 10;
+    position: absolute;
+    left: 20px;
+    bottom: 5px;
+}
+#toggle-info-btn:hover,#show-more-btn:hover {
+    transform: translateY(-1px);
+}
+
+.hidden-content {
+    display: none;
+}
+
+#socialicons {
+  display: flex;
+  gap: 0.5rem;
+  margin-top: 1rem;
+}
+#socialicons, #favoritewidget {
+  max-width: 334px;
+  width:100%;
+  margin: 0 auto;
+}#socialicons a { height: unset; }
+#socialicons img {
+  width: 39px;
+  height: 39px;
+}
+#promowidget {    
+    max-width: 334px;
+    width: 100%;
+    margin: 0 auto;
+    display: flex;
+    margin-top: 6px;
+    flex-flow: row wrap;
+    padding: 0;
+}
+#promowidget #undressherbutton {
+    text-decoration: none;
+    padding: 0.5rem 1rem;
+    cursor: pointer;
+    width: 100%;
+    font-size: inherit;     
+    border: 1px solid #d0d0d0;
+    color: white;background: #dc6600;
+    text-align: center;
+}
+#favoritewidget {
+  margin-top: 0.5rem;
+}
+#favoritebutton, #addtomylist .addtomylist-toggle {
+	padding: 0.5rem 1rem;
+	cursor: pointer;
+	width: 100%;
+	font-size: inherit;
+}
+#favoritebutton {
+	border: none;
+	background: #d2452d;
+	color: white;
+}
+#undressherbutton,#addtomylist .addtomylist-toggle {
+	border: 1px solid #d0d0d0;
+	background: #f7ebe2;
+	color: #333;
+}
+#addtomylist {
+	position: relative;
+	display: inline-block;
+	width: 100%;
+	margin-top: 6px;
+}
+#addtomylist .list-menu {
+	display: none;
+	position: absolute;
+	top: calc(100% + 4px);
+	left: 0;
+	right: 0;
+	border: 1px solid #ddd;
+	box-shadow: 0 4px 12px rgba(0,0,0,0.1);
+	z-index: 50;
+	max-height: 260px;
+	overflow-y: auto;
+	padding: 8px;
+	box-sizing: border-box;
+}
+#addtomylist.open .list-menu {
+	display: block;
+	background-color: #f7ebe2;
+}
+#addtomylist .list-option {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	padding: 4px 2px;
+	cursor: pointer;
+	color: #333;
+}
+#addtomylist .list-option input {
+	margin: 0;
+}
+#addtomylist .create-new-list {
+	display: block;
+	width: 100%;
+	margin-top: 6px;
+	background: #f5f5f5;
+	border: 1px solid #ddd;
+	padding: 6px 8px;
+	cursor: pointer;
+}
+
+.gallery {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, 300px);
+    gap: 10px;
+    padding: 0;
+    justify-content: start;
+}
+
+.gallery .thumbnail {
+    width: 300px;
+    height: 300px;
+    box-shadow: 0 4px 16px rgba(0,0,0,0.1);
+}
+
+.gallery .thumbnail img {
+    width: 300px;
+    height: 300px;
+    object-fit: cover;
+    display: block;
+}
+
+
+@media (max-width: 768px) {
+  .main-container {
+      flex-direction: column;
+      gap: 1rem;
+  }
+  .left-column {
+      width: 100%;
+  }
+
+	#name-block #aka {
+		font-size: 17px;
+		padding-bottom: 0px;
+	}
+  /*#profile-info #rating-boxes {
+    display: none;
+  }*/
+
+  #profbox2 {
+    display: flex;
+    flex-direction: column-reverse;
+    position: relative;
+    gap: 0px;
+  }
+
+  #mobile-scroll-gallery {
+    display: flex;
+    flex-direction: row;
+    overflow-x: auto;
+    scroll-snap-type: x mandatory;
+    scroll-behavior: smooth;
+    -webkit-overflow-scrolling: touch;
+    position: relative;
+    gap: 4px;
+    width: 100%;
+    scrollbar-width: none;
+  }
+
+  #mobile-scroll-gallery::-webkit-scrollbar {
+    display: none;
+  }
+
+  #mobile-scroll-gallery > #profselect {
+    display: flex;
+    flex-direction: row;
+    gap: 4px;
+  }
+
+  #mobile-scroll-gallery > #profimg,
+  #mobile-scroll-gallery > #profselect a {
+    flex: 0 0 auto;
+    width: 250px;
+    height: 350px;
+    scroll-snap-align: start;
+    /*border-radius: 6px;*/
+    overflow: hidden;
+  }
+	#mobile-scroll-gallery #profselect a.noimg { display:none;}
+  #mobile-scroll-gallery img {
+    width: 100%;
+    height: 350px !important;
+    object-fit: cover;
+    display: block;
+    user-select: none;
+    -webkit-user-drag: none;
+  }
+
+  /* top left: on photo 1, clear of the position dots */
+  #photo-count-overlay {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    bottom: auto;
+    right: auto;
+    font-size: 0.8rem;
+    padding: 3px 6px;
+    background: rgba(0, 0, 0, 0.6);
+    color: floralwhite;
+    border-radius: 4px;
+    z-index: 5;
+    pointer-events: none;
+  }
+
+  #mobile-scroll-gallery {
+    touch-action: pan-x pan-y;
+  }
+
+  #socialicons,#favoritewidget {
+  	width: 100%;
+    justify-content: center;
+	}
+
+	#profile-info { padding-left:0px }
+	#personal-info-block{ padding: 0; /*5px 10px;*/ border: none; }
+
+	.ratings-row {		
+    justify-content: center;
+	}
+	vote-modal-header h2 { font-size:25px;}
+  .vote-modal-content {
+      width: 95%;
+      margin: 10% auto;
+  }
+  .vote-modal-body { padding: 30px 5px; }
+
+  .star-button {
+    font-size: 1.7rem;
+    padding: 4px;
+  }
+  .rating-text { height: 60px; }
+
+  .star-rating {
+      gap: 0px;
+      margin: 0;
+  }
+
+
+  .vote-actions {
+      flex-direction: column;
+      align-items: center;
+  }
+
+  .vote-btn {
+      width: 100%;
+      max-width: 200px;
+  }
+  .gallery {
+  	justify-content: center;
+  }
+
+  /* Photo strip: position dots on the photos and a one-time swipe hint (scripts/profile-photo-strip.js).
+     Chosen in a sitewide test in October 2026: 41% more visitors see the second photo, time on site unchanged. */
+  #photo-dots {
+    position: absolute;
+    bottom: 10px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+    gap: 6px;
+    padding: 5px 8px;
+    border-radius: 10px;
+    background: rgba(0, 0, 0, 0.4);
+    z-index: 4;
+    pointer-events: none;
+  }
+  #photo-dots span {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(255, 255, 255, 0.55);
+    transition: width .2s, background .2s;
+  }
+  #photo-dots span.on {
+    width: 18px;
+    border-radius: 4px;
+    background: #fff;
+  }
+  @keyframes swipe-hint {
+    0%, 100% { transform: none; }
+    40%, 60% { transform: translateX(-44px); }
+  }
+  #mobile-scroll-gallery.swipe-hint > * {
+    animation: swipe-hint .9s ease-in-out;
+  }
+}
+
+/* Phones: main photo cards sized to the screen (5:7, so nothing is cropped) so the next photo always peeks in.
+   A single photo gets the same card, centered. Above 600px the 250px cards already show the next photo. */
+@media (max-width: 600px) {
+  #profbox2 {
+    --card-w: min(calc(100vw - 96px), 360px);
+  }
+  #profbox2:not(:has(#profselect > a:not(.noimg))) {
+    --card-w: max(min(calc(100vw - 96px), 360px), 250px);
+  }
+  #mobile-scroll-gallery > #profimg:has(img),
+  #mobile-scroll-gallery:has(#profselect > a:not(.noimg)) > #profselect a {
+    width: var(--card-w);
+    height: calc(var(--card-w) * 1.4);
+  }
+  #mobile-scroll-gallery > #profimg img,
+  #mobile-scroll-gallery:has(#profselect > a:not(.noimg)) img {
+    height: 100% !important;
+  }
+  /* the thumbnail column is 350px tall on desktop; here it would keep the strip taller than smaller cards */
+  #mobile-scroll-gallery > #profselect {
+    height: auto;
+  }
+  #mobile-scroll-gallery:not(:has(#profselect > a:not(.noimg))) {
+    justify-content: center;
+  }
+  #mobile-scroll-gallery:not(:has(#profselect > a:not(.noimg))) > #profselect {
+    display: none;
+  }
+  #profbox2:has(#profimg img):not(:has(#profselect > a:not(.noimg))) > #photo-count-overlay {
+    left: calc((100% - var(--card-w)) / 2 + 8px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #photo-dots span { transition: none; }
+}
+
+/* Phones: a compact top of the profile, chosen in a layout test in November 2026 (biography about 110px higher, a little
+   more browsing). The header without its striped band is in style2020.css (all pages). */
+@media (max-width: 600px) {
+  /* name and aliases closer; the info icon as tall as the text, with a 48x48 tap area. The favorites and list buttons
+     stay stacked and full width: on one row they got about 20% fewer taps in the test. */
+  #name-block #aka { padding-top: 2px; }
+  #aliasinfobtn { width: auto; height: 20px; vertical-align: -3px; padding: 14px 11px; margin: -14px -11px; box-sizing: content-box; }
+  /* social icons in rows of equal length (icon 49px + 8px gap) */
+  #socialicons { flex-wrap: wrap; }
+  #socialicons:has(> a:nth-child(7)) { max-width: calc(4 * 57px - 8px); }
+  #socialicons:has(> a:nth-child(9)) { max-width: calc(5 * 57px - 8px); }
+  #socialicons:has(> a:nth-child(11)) { max-width: calc(6 * 57px - 8px); }
+  /* rating boxes in one row, all built the same: a value line of fixed height, then the label from the same line in
+     every box. The rank number is the link to the ranking graph (the link covers the top of the box, its icon is
+     hidden), the label link gets a taller tap area downwards; the two stay 4px apart for the tap target check. */
+  #rating-boxes.ratings-row { flex-wrap: nowrap; gap: 6px; }
+  #rating-boxes .rating-box { position: relative; flex: 1 1 0; min-width: 0; padding: 8px 4px; display: flex; flex-direction: column; align-items: center; gap: 4px; }
+  #rating-boxes .rating-box > strong { display: block; height: 24px; font-size: clamp(0.9rem, 4.5vw, 1.1rem); line-height: 24px; white-space: nowrap; }
+  #rating-boxes .rating-box > strong small { font-size: 0.65em; }
+  #rating-boxes .rating-box > div { display: flex; align-items: center; justify-content: center; gap: 4px; height: 24px; font-size: clamp(0.9rem, 4.5vw, 1.1rem); line-height: 1; white-space: nowrap; }
+  #rating-boxes .rating-box > small { display: block; font-size: 0.7rem; line-height: 1.3; text-align: center; }
+  #rating-boxes .rating-rank > div > a { position: absolute; top: 0; left: 0; right: 0; height: 32px; }
+  #rating-boxes .rating-rank > div > a img { display: none; }
+  #rating-boxes .rating-rank small a { display: inline-block; padding: 0 4px 16px; margin: 0 -4px -16px; }
+}
+
+@media (max-width: 320px) {
+    .gallery {
+        grid-template-columns: 1fr;
+    }
+
+    .gallery .thumbnail {
+        width: 100%;
+        height: auto;
+        aspect-ratio: 1;
+    }
+
+    .gallery .thumbnail img {
+        width: 100%;
+        height: 100%;
+    }
+}
+
+</style><link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/flag-icons@7.6.0/css/flag-icons.min.css"><script src="/fancybox6/fancybox/fancybox.compactmode.umd.js" defer></script><script src="/scripts/profile-photo-strip.js?v=2" defer></script></head>
+<body class="pageprofilepage"><svg style="display: none;"><symbol id="star-shape" viewBox="0 0 24 24"><path d="M12 17.27L18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 
+             9.19 8.63 2 9.24l5.46 4.73L5.82 21z"/></symbol>
+</svg><noscript><iframe src="https://www.googletagmanager.com/ns.html?id=GTM-KLP8ZCH" height="0" width="0" style="display:none;visibility:hidden"></iframe></noscript><header class="header"><a href="https://www.babepedia.com" title="Babepedia"><div id="logo"></div></a>
+<nav class="topnav" id="mainmenu">
+<ul id="main"><li data-priority=5><a href="/">Home</a></li>
+<li data-priority=0><a href="/blog">Blog</a></li>
+<li data-priority=2><a href="/lists">Lists</a></li>
+<li data-priority=1><a href="/babegrid">Babegrid</a></li>
+<li data-priority=1><a href="/onlyfans">Best OnlyFans</a></li><li data-priority=2><a href="/battles">Battles</a></li><li data-priority=0><a href="/randombabe" class="randomlink" rel=nofollow>Random Babe</a></li><li data-priority=0><a href="/randomgallery" class="randomlink" rel=nofollow>Random Gallery</a></li><li data-priority=99 class="more hidden">
+      <a href="#" title="More Menu Items">More</a>
+      <ul></ul>
+    </li></ul>
+</nav><a href="#menu" class="hamburger" id="hamburger">&#9776;</a><nav class="topnav" id="personalmenu"><div class="dropdown2" id="dropdown2">
+<a class="dropdown2-link"><img class="user-account-icon" alt="user account icon" width=32 height=32 src="/images/user-account-icon.png"></a>
+<ul id="dropdown2-target"><li><a href='/login'>Login</a></li><li><a href='/register'>Register</a></li><li><a href='/recentlyviewed'>Recently viewed</a></li></ul>
+</div></nav><form method="get" action="/search/" id="search"><label for="searchfield">Search</label><input name="search_term_string" type="text" size="20" id="searchfield" placeholder="Search..." class="ui-autocomplete-input" autocomplete="off"/><a href="/advancedsearch" id="advanced-search-link"><img src="/images/advanced-search.png" alt="Advanced Search" id="advanced-search-icon"></a></form><ul id="undresslink" data-promo="header_icon" style="top:-84px;float:right; text-align:right; list-style:none; margin:0; padding:0;">
+  <li style="display:inline-block;">
+    <a href="https://onlyfap.ai/?ref=p_babepedia_head" id="undresslinklink" target="_blank" rel="nofollow external noopener" 
+       style="display:flex; align-items:center; gap:6px; text-decoration:none;">
+      <img src="/img/onlyfap-logo.png" alt="OnlyFap" width="39" height="40">
+      <span id="undresslinklabel">AI Porn</span>
+    </a>
+  </li></ul></header>
+   <div class="parent">
+    <div class="sidebar">
+            <aside class="left_side sticky">
+           
+        <div class="sidebar_block">
+            <h2>Improve Profile</h2><ul class='lists'>
+            <li><a style='cursor:pointer;' id='editbio' class="button editbutton">Edit Biography</a></li>
+            <li><a href='/uploadphotos/Sofia_Gomez' id='uploadphoto' class="button uploadbutton">Upload Photo</a></li>
+            <li><a style='cursor:pointer;' id='submitlink' class="button addbutton">Submit A Link</a></li>
+                        <li><b><a href='/flagprofile/Sofia_Gomez' id='flagprofile' class="button alertbutton">Flag This Profile</a></b></li>
+                                    </ul></div><div class="sidebar_block" id="friends-block"><h2>Friends</h2><ul class='friendlist'><li><a href="https://topsitecam.com" target=_blank rel="nofollow external noopener" class="friendlink">Best Cam Sites</a></li><li><a href="https://n8ked.app/" target=_blank rel="nofollow external noopener" class="friendlink">AI Nudifier</a></li><li><a href="https://us.escortsaffair.com/chicago" target=_blank rel="nofollow external noopener" class="friendlink">Chicago Escorts</a></li><li><a href="https://hifun.ai/?channel=babepedia" target=_blank rel="nofollow external noopener" class="friendlink">Fuck Dream Sluts</a></li><li><a href="https://fotoxai.com/?src=babepedia&ref=4a994020" target=_blank rel="nofollow external noopener" class="friendlink">FotoX AI</a></li><li><a href="https://www.paysitesreviews.net/top-10/" target=_blank rel="nofollow external noopener" class="friendlink">Top 10 Porn Sites</a></li><li><a href="https://freakybestie.com/?ref=babepedia" target=_blank rel="nofollow external noopener" class="friendlink">AI porn generation</a></li><li><a href="https://go.greentrafsa.com/smartpop/d44cec9606ea3d2fd9122ad904c1ceb4e23d8dd3305d8df4462eade7015af914?userId=a3115cd454ef2273fb9662d903c418077029a9977072242a76ba6160231094a3&sourceId=babepediatabs" target=_blank rel="nofollow external noopener" class="friendlink">Live Sex</a></li><li><a href="https://dreampaint.net/?utm_source:bbpedia&utm_medium:friendslist" target=_blank rel="nofollow external noopener" class="friendlink">Porn Video Generator</a></li><li><a href="https://spicychat.ai/?ref=mmfjywe" target=_blank rel="nofollow external noopener" class="friendlink">Spicychat AI</a></li><li><a href="https://app.xveed.ai/?channel=babepedia" target=_blank rel="nofollow external noopener" class="friendlink">Dream Slut Video</a></li><li><a href="https://www.aiallure.com/?ref=2dUrMD2sVX6hgRrURKRKA6jla7a&sub1=babepedia&sub2=friends&mode=1&if=1" target=_blank rel="nofollow external noopener" class="friendlink">Free AI Girlfriend</a></li><li><a href="https://www.gptgirlfriend.online/?ref=otjhn2v" target=_blank rel="nofollow external noopener" class="friendlink">AI Porn Chat</a></li><li><a href="https://porngameshub.com/" target=_blank rel="nofollow external noopener" class="friendlink">Porn Games</a></li><li><a href="https://linkinbio.fun/babepedia-friends" target=_blank rel="nofollow external noopener" class="friendlink">Fuck OnlyFans Girls</a></li><li><a href="https://www.nudify-ai.top/home?channel=babepedia" target=_blank rel="nofollow external noopener" class="friendlink">Undress Any Girl</a></li><li><a href="https://unclothe.io/?utm_source=babepedia&utm_campaign=fl3m" target=_blank rel="nofollow external noopener" class="friendlink">AI Nude Generator</a></li><li><a target=_blank rel="nofollow external noopener" href='https://www.100bucksbabes.com/' class='friendlink'>$100 Babes</a></li><li><a target=_blank rel="nofollow external noopener" href='https://www.eroticbeauties.net' class='friendlink'>Erotic Beauties</a></li><li><a target=_blank rel="nofollow external noopener" href='https://pornmate.com/' class='friendlink'>Porn Mate</a></li><li><a target=_blank rel="nofollow external noopener" href='https://www.theporndude.com' class='friendlink'>The Porn Dude</a></li></ul></div><div class="sidebar_block" data-promo="sidebar_banner"><h2>Recommended</h2><a href="https://www.whisperdesire.com/" aria-label="WhisperDesire" target="_blank" rel="nofollow noopener"> <img class="lazy" data-src="/img/whisperdesire.gif" alt="WhisperDesire banner" style="width:160px;height:600px;margin:8px 0px 10px 19px;display:block"> </a></div></aside></div><main id=content><div class="main-container">
+	<div class="left-column">
+		<div class="gallery" id="profbox2"> 
+		  <div id="profimg">
+		  			    <a href="/pics/Sofia%20Gomez.jpg" class=img rel=gallery><img class="thumbnail thumb1" width="250" height="350" src="/pics/Sofia%20Gomez_thumb3.jpg" alt="Sofia Gomez image 1 of 4"></a>
+		    		  </div>
+		  <div id="profselect">
+		  			    <a href="/pics/Sofia%20Gomez2.jpg" class=img rel=gallery><img class="thumbnail thumb2" width="250" height="350" src="/pics/Sofia%20Gomez2_thumb3.jpg" alt="Sofia Gomez image 2 of 4"></a>
+		    		  			    <a href="/pics/Sofia%20Gomez3.jpg" class=img rel=gallery><img class="thumbnail thumb3" width="250" height="350" src="/pics/Sofia%20Gomez3_thumb3.jpg" alt="Sofia Gomez image 3 of 4"></a>
+		    		  			    <a href="/pics/Sofia%20Gomez4.jpg" class=img rel=gallery><img class="thumbnail thumb4" width="250" height="350" src="/pics/Sofia%20Gomez4_thumb3.jpg" alt="Sofia Gomez image 4 of 4"></a>
+		    		  		  <div id="photo-count-overlay">20 📷</div>
+					  </div>    
+		</div>  
+		<div id="socialicons">
+			<a href="https://sofiiiiagomez.com/" rel="nofollow noopener" class="proficon www" target=_blank><img src="/images/social-www.png" alt="Official website" width=64 height=64></a><a href='https://instagram.com/sofiiiiagomez' class='proficon instagram' rel='nofollow noopener' target=_blank><img src='/images/social-instagram.png' width=45 height=45 alt='Instagram account'></a><a href='https://www.babepedia.com/onlyfans/sofiiiiagomez'  class='proficon onlyfans' title='OnlyFans account'><img src='/images/social-onlyfans.png' width=45 height=45 alt='OnlyFans account'></a><a href='https://www.tiktok.com/@sofiiiiagomez' rel='nofollow noopener' class='proficon tiktok' target=_blank><img src='/images/social-tiktok.png' width=45 height=45 alt='TikTok account'></a><a href='https://www.youtube.com/@Sofiiiiagomez' rel='nofollow noopener' class='proficon youtube' target=_blank><img src='/images/social-youtube.png' width=45 height=45 alt='YouTube account'></a><a href='https://www.twitch.tv/sofiiiiagomez' rel='nofollow noopener' class='proficon twitch' target=_blank><img src='/images/social-twitch.png' width=45 height=45 alt='Twitch account'></a><a href='https://www.imdb.com/name/nm13941601/' rel='nofollow noopener' class='proficon imdb' target=_blank><img src='/images/social-imdb.png' width=45 height=45 alt='IMDb account'></a><a href='https://x.com/sofiiiiagomezzz' rel='nofollow noopener' class='proficon x' target=_blank><img src='/images/social-x.png' width=45 height=45 alt='X account'></a>		</div>
+		<div id="favoritewidget">
+		  <button id="favoritebutton" class="addbutton">Add to favorites</button><div id="addtomylist" class="list-dropdown">
+        <button type="button" class="addtomylist-toggle" aria-haspopup="true" aria-expanded="false">Add her to my list</button>
+        <div class="list-menu">
+            <div class="list-options"></div>
+            <button type="button" class="create-new-list">+ Create new list</button>
+        </div>
+    </div>		</div>	</div>
+	<div class="right-column">
+	  <div id="profile-info">
+	    <div id="name-block">
+			  <h1 id="babename">Sofia Gomez</h1>			  
+			  			  			</div> 
+			<div id="rating-boxes" class="ratings-row">
+	      <div class="rating-box rating-global">
+	      				  <strong>⭐ 8.88<small>/10</small></strong>
+	        <small>596 votes</small>
+	      					
+				</div>
+	      <div class="rating-box rating-user" id="rating-user">
+	        <strong id="rating-score">★ </strong>
+	        <small id="rating-note">Click To Rate</small>
+	      </div>
+	      <div class="rating-box rating-rank">
+	        <div><span style='color:#009900'>▲</span> 854 <a href='/rankinggraph/41287' aria-label='Ranking Graph' rel=nofollow><img src='/img/ranking-graph.png' alt='Ranking Graph' width=18 height=18 style='vertical-align: middle;''></a></div>
+	        <small><a href='/rankinggraph/41287'>Highest rank: 21</a></small>
+	      </div>
+	      <div class="rating-box rating-fav">
+	        <div>1272</div>
+	        <small>Times Favorited</small>
+	      </div>
+	    </div>
+			<div id="mobile-rating-placeholder"></div>		  <div id="personal-info-block">
+			  <h2>Sofia Gomez Biography</h2>
+			  <div class="info-grid">
+			  	<div class="info-item info-title">
+				  			<h3>Personal</h3>
+				  		</div>				  		<div class="info-item">
+				  			<span class="label">Age:</span> <span class="value">24 years old</span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Born:</span> <span class="value">Sunday <a href='/birthdays/30-06'>30th of June</a> <a href='/born-in-the-year/2002' title='Babes born in the year 2002'>2002</a></span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Years active:</span> <span class="value">2017-present (started around 15 years old; 9 years active)</span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Birthplace:</span> <span class="value"><a href="/topbabesperstate/United_States/Florida">Florida</a>, <a href="/topbabespercountry/United_States">United States</a> <a class="countryrank" href="/topbabespercountry/United_States?page=3#babe-41287" title="Ranked #249 of 40285 in United States">(#249)</a></span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Nationality:</span> <span class="value"><span class="fi fi-us" style="font-size: 16px;"></span> (American)</span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Ethnicity:</span> <span class="value"><a href='/latinbabestop100'>Latin</a></span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Professions:</span> <span class="value"><a href='/cosplayertop100'>Cosplayer</a>, <a href='/gamertop100'>Gamer</a>, Influencer, <a href='/musiciantop100'>Musician: Singer</a>, <a href='/tiktokstartop100'>TikTok Star</a>, <a href='/voiceactresstop100'>Voice Actress</a>, <a href='/youtubertop100'>YouTuber</a></span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Sexuality:</span> <span class="value">Bisexual</span>
+				  		</div>
+				  		<div class="info-item info-title">
+				  			<h3>Body</h3>
+				  		</div>				  		<div class="info-item">
+				  			<span class="label">Hair color:</span> <span class="value"><a href='/brunettetop100'>Brown</a></span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Eye color:</span> <span class="value"><a href='/hazeleyestop100'>Hazel</a></span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Height:</span> <span class="value">5'2" (or 157 cm) (<a href='/petitetop100'>Petite</a>)</span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Weight:</span> <span class="value">127 lbs (or 58 kg)</span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Body type:</span> <span class="value"><a href="/slimtop100">Slim</a></span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Measurements:</span> <span class="value">38&ndash;25&ndash;36 in (<span title="Bust, waist, and hips in inches (or 96.5&ndash;63.5&ndash;91.4 cm)">B&ndash;W&ndash;H</span>) &middot; <span title="Waist-to-hip ratio: waist circumference divided by hip circumference">WHR</span> 0.69</span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Bra/cup size:</span> <span class="value">30H <small><a href="#" id="showcupconversions" rel=nofollow>show conversions</a></small><span id="cupconversions" style="display:none"> - UK: 30FF, EU: 65H, AU: 8H, JP: 65H</span></span>
+				  		</div>
+				  						  		<div class="info-item">
+				  			<span class="label">Boobs:</span> <span class="value"><a href='/top100realbreasts'>Real/Natural</a></span>
+				  		</div>
+				  		<div class="info-item info-title">
+				  			<h3>Performances</h3>
+				  		</div>				  		<div class="info-item">
+				  			<span class="label">Solo:</span> <span class="value">Nudity (Implied Nudity Only)</span>
+				  		</div>
+				  		<div class="info-item info-title">
+				  			<h3>Extra</h3>
+				  		</div>				  		<div class="info-item">
+				  			<span class="label">Instagram follower count:</span> <span class="value">1.1m (as of  December 2026)</span>
+				  		</div>
+				  					  </div><!--<button id="toggle-info-btn">Show more ▼</button>-->
+			</div>	
+				  </div>
+	</div>
+</div>
+
+<!-- Vote Modal -->
+<div id="vote-modal" class="vote-modal">
+    <div class="vote-modal-content">
+        <div class="vote-modal-header">
+            <h2>Rate Sofia Gomez</h2>
+            <button class="close-modal" id="close-modal">&times;</button>
+        </div>
+        <div class="vote-modal-body">
+            <div class="star-rating">
+                <button class="star-button" data-rating="1">★</button>
+                <button class="star-button" data-rating="2">★</button>
+                <button class="star-button" data-rating="3">★</button>
+                <button class="star-button" data-rating="4">★</button>
+                <button class="star-button" data-rating="5">★</button>
+                <button class="star-button" data-rating="6">★</button>
+                <button class="star-button" data-rating="7">★</button>
+                <button class="star-button" data-rating="8">★</button>
+                <button class="star-button" data-rating="9">★</button>
+                <button class="star-button" data-rating="10">★</button>
+            </div>
+            <div class="rating-text" id="rating-text">Select a rating</div>
+            <div class="loading-spinner" id="loading-spinner"></div>
+            <div class="vote-actions">
+                <button class="vote-btn primary" id="submit-vote"  disabled>Submit Rating</button>
+                <a href="#" id="remove-vote" style="display: none;">Remove Rating</a>
+            </div>
+        </div>
+    </div>
+</div>
+<div class="babebanner separate"></div><div class="separate biographytext">		<h2>About Sofia Gomez</h2>
+
+		<p id="biotext">Sofia Gomez, also known as sofiiiiagomez, is an American cosplayer, Onlyfans model and TikTok star. She was born on June 30, 2002 in Florida. Gomez, a former child model and commercial actress who performed in musical theater through high school, began her social media career on TikTok in 2019 at age 17. She primarily gained notice for two videos she posted on her sofiiiiagomez account in 2020: one in which Sofia performed a spot-on impression of “Phineas and Ferb” character Perry the Platypus, and another featuring her in a bikini highlighting her buxom figure (filmed after a photoshoot with model/content creator Christina Joy) as part of a trend set to the Amanda Seyfried-Dominic Cooper cover of ABBA’s “Lay All Your Love on Me” from the film “Mamma Mia!”.<br />
+<br />
+By late 2020, Sofia began her career as a cosplayer, posting videos costumed as various anime and comic book characters (which have included Misa Amane from “Death Note”, Marinette/Ladybug from “Miraculous Ladybug” and Nami from “One Piece”). On her social accounts, she generally posts cosplay, lip-syncing and dancing content. She began working as a voice actress in 2022, landing her first lead role that year as TZ in the English dub of “Kung Fu Sock”.<br />
+<br />
+Her fans appreciate her eagerness and delightful approach to display her huge breasts and incredible curves in a wide range of bikinis, costumes, tight shirts that show off her massive cleavage.  <br />
+<br />
+As her OF states "just a girl with a body worth showing off" and that you can take to the bank.  Sofia has tits and ass for days and she just gets sexier every year. </p><button id="show-more-btn" style="display: none;">Show more ▼</button></div><div class="separate">		
+	<h2>Sofia Gomez Photos <small>(Uploaded By Our Users)</small></h2><div class="gallery useruploads2"><div class="thumbnail"><a href="/user-uploads/Sofia Gomez.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez11.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez11_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez12.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez12_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez14.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez14_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez16.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez16_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez17.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez17_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez19.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez19_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez2.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez2_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez3.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez3_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez3.jpg.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez3_thumb.jpg_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez4.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez4_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez5.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez5_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez6.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez6_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez7.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez7_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez8.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez8_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div><div class="thumbnail"><a href="/user-uploads/Sofia Gomez9.jpg" class="img" rel="gallery"><img width=300 height=300 data-src="/user-uploads-thumbs/Sofia%20Gomez9_thumb.jpg" alt="Sofia Gomez" class="lazy" title="Sofia Gomez"></a></div></div></div><div class="separate">
+		<h2>Sofia Gomez Links</h2>
+<div class="linkstable"><table><thead class="tablehead"><tr><th>Site Logo</th><th>Link</th><th>Publication Date</th><th>Report Link</th></tr></thead><tbody><tr><td class="firstcol"><img class="lazy" width=100 height=22 data-src="/badges/boobpedia.png" alt="Link badge"></td><td class="secondcol"><a class=outlink href='https://www.boobpedia.com/boobs/Sofia_Gomez' target=_blank rel='nofollow noopener'>Sofia Gomez - Boobpedia - Encyclopedia of big boobs</a></td><td class='fourthcol'>2025-08-17</td><td class='fifthcol'><span class='reportlink' id='reportlink-7320459' rel=nofollow>&#9888</span></td></tr></tbody></table></div><button id="submitlinkbutton" class="button addbutton">Submit a link</button></div><div class="separate">
+<h2 id='leavecommenth2'>Leave a comment</h2><p>Commenting is disabled for non-registered users. Please <a href='/register'>register</a> and <a href='/login'>login</a> if you want to leave comments.<a name='babecommentsection'></a><h2>User comments</h2><div id='babecomments'><div class='babecommentslist' data-page='1' data-pages='2'><div class='commentpaging-toolbar'><span class='commentpaging-summary'>Showing 1&ndash;10 of 13 comment threads</span></div><p class='commentbox odd'><span class='comment' id='comment-601007'>Her body is nice, but that smile. Wow it melts me, she’s such cutie😍</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/PickleHammer' rel='ugc'>PickleHammer</a></b><button class='button replycommentbutton' data-reply-id='601007' data-reply-author='PickleHammer'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=601007><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>2</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=601007><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-11-27 16:58&nbsp;&nbsp;<a href="" id="infocomment-601007" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-601007" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><p class='commentbox even'><span class='comment' id='comment-596313'>Wow</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/lovefax55' rel='ugc'>lovefax55</a></b><button class='button replycommentbutton' data-reply-id='596313' data-reply-author='lovefax55'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=596313><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>2</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=596313><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-11-14 03:24&nbsp;&nbsp;<a href="" id="infocomment-596313" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-596313" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><p class='commentbox odd'><span class='comment' id='comment-572793'>smutandrea</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/Smutandrea' rel='ugc'>Smutandrea</a></b><button class='button replycommentbutton' data-reply-id='572793' data-reply-author='Smutandrea'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=572793><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>0</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=572793><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-09-15 21:58&nbsp;&nbsp;<a href="" id="infocomment-572793" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-572793" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><p class='commentbox even'><span class='comment' id='comment-550842'>H Cup? I think that's exaggerated</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/Wolfi365' rel='ugc'>Wolfi365</a></b><button class='button replycommentbutton' data-reply-id='550842' data-reply-author='Wolfi365'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=550842><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>2</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=550842><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>2</span></button></span><span class='commentdate'>2026-07-22 02:41&nbsp;&nbsp;<a href="" id="infocomment-550842" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-550842" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox odd'><span class='comment' id='comment-579600'>some treat the bra size settings like they playing a video game. I just care they are a big pair of tits.</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/bene2026' rel='ugc'>bene2026</a></b><button class='button replycommentbutton' data-reply-id='579600' data-reply-author='bene2026'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=579600><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>1</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=579600><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>1</span></button></span><span class='commentdate'>2026-10-01 01:46 (edited 2026-10-01 01:47)&nbsp;&nbsp;<a href="" id="infocomment-579600" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-579600" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox even'><span class='comment' id='comment-580532'>dudes be changing those settings all too often I agree!! nothing wrong with it really, all part of the fantasy and fun of babepedia</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/bigtitfan' rel='ugc'>bigtitfan</a></b><button class='button replycommentbutton' data-reply-id='580532' data-reply-author='bigtitfan'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=580532><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>0</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=580532><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>4</span></button></span><span class='commentdate'>2026-10-03 04:09&nbsp;&nbsp;<a href="" id="infocomment-580532" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-580532" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox odd'><span class='comment' id='comment-584574'>I assumed this website was supposed to have accurate info. That's why it's named after wikipedia. If you want do roleplay fantasy stuff, there are different sites for that.</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/Hana69' rel='ugc'>Hana69</a></b><button class='button replycommentbutton' data-reply-id='584574' data-reply-author='Hana69'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=584574><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>4</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=584574><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-10-13 02:05&nbsp;&nbsp;<a href="" id="infocomment-584574" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-584574" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'></div></div></div><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox even'><span class='comment' id='comment-580194'>She showed it in a video though</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/Lephoque' rel='ugc'>Lephoque</a></b><button class='button replycommentbutton' data-reply-id='580194' data-reply-author='Lephoque'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=580194><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>2</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=580194><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>1</span></button></span><span class='commentdate'>2026-10-02 06:49&nbsp;&nbsp;<a href="" id="infocomment-580194" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-580194" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox odd'><span class='comment' id='comment-584575'>Do you have a link to the video?</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/Hana69' rel='ugc'>Hana69</a></b><button class='button replycommentbutton' data-reply-id='584575' data-reply-author='Hana69'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=584575><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>3</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=584575><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-10-13 02:06&nbsp;&nbsp;<a href="" id="infocomment-584575" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-584575" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'></div></div><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox odd'><span class='comment' id='comment-580534'>dude I agree but I am no bra expert but man oh amn she is f'ing hot as hell and those are bigtits!!!</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/bigtitfan' rel='ugc'>bigtitfan</a></b><button class='button replycommentbutton' data-reply-id='580534' data-reply-author='bigtitfan'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=580534><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>5</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=580534><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-10-03 04:11&nbsp;&nbsp;<a href="" id="infocomment-580534" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-580534" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'></div><p class='commentbox odd'><span class='comment' id='comment-537707'>Sofia is a natural wonder with her smoking good looks, huge tits and small waist.  Her tiktoks are incredible as she just loves showing her amazing body off.</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/rbanagay' rel='ugc'>rbanagay</a></b><button class='button replycommentbutton' data-reply-id='537707' data-reply-author='rbanagay'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=537707><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>13</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=537707><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-06-12 07:31&nbsp;&nbsp;<a href="" id="infocomment-537707" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-537707" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox even'><span class='comment' id='comment-539329'>Yeah she does have an incredible rack of big naturals for sure.  Wish she would just go all the way in porn and take the cock between her titties and see her lucious lips suck a big cock or two.  She is enough women for 4 guys to take her at once.  ONe can dream.</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/bene2026' rel='ugc'>bene2026</a></b><button class='button replycommentbutton' data-reply-id='539329' data-reply-author='bene2026'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=539329><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>10</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=539329><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>2</span></button></span><span class='commentdate'>2026-06-16 18:25&nbsp;&nbsp;<a href="" id="infocomment-539329" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-539329" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox odd'><span class='comment' id='comment-579230'>Hell yeah</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/gbell' rel='ugc'>gbell</a></b><button class='button replycommentbutton' data-reply-id='579230' data-reply-author='gbell'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=579230><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>5</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=579230><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-09-30 09:15&nbsp;&nbsp;<a href="" id="infocomment-579230" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-579230" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'></div></div><p class='commentbox even'><span class='comment' id='comment-532048'>10/10 no doubt</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/JohnnyProvolone' rel='ugc'>JohnnyProvolone</a></b><button class='button replycommentbutton' data-reply-id='532048' data-reply-author='JohnnyProvolone'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=532048><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>16</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=532048><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-05-24 06:07&nbsp;&nbsp;<a href="" id="infocomment-532048" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-532048" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox odd'><span class='comment' id='comment-539330'>agreed she has the perfect body</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/bene2026' rel='ugc'>bene2026</a></b><button class='button replycommentbutton' data-reply-id='539330' data-reply-author='bene2026'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=539330><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>10</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=539330><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-06-16 18:27&nbsp;&nbsp;<a href="" id="infocomment-539330" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-539330" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'></div><p class='commentbox odd'><span class='comment' id='comment-526369'>She always make them look much bigger, but still, she's got some amazing body</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/Wolfi365' rel='ugc'>Wolfi365</a></b><button class='button replycommentbutton' data-reply-id='526369' data-reply-author='Wolfi365'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=526369><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>2</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=526369><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>3</span></button></span><span class='commentdate'>2026-05-03 18:58&nbsp;&nbsp;<a href="" id="infocomment-526369" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-526369" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><p class='commentbox even'><span class='comment' id='comment-516844'>Ay Caramba😍</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/T0MCAT' rel='ugc'>T0MCAT</a></b><button class='button replycommentbutton' data-reply-id='516844' data-reply-author='T0MCAT'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=516844><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>4</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=516844><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-03-28 04:59&nbsp;&nbsp;<a href="" id="infocomment-516844" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-516844" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><p class='commentbox odd'><span class='comment' id='comment-516235'>She is so FUCKING CUTE and SO fucking appealing.  I would thoroughly enjoy marrying this one and have a never ending Honeymoon Night.  DAMN !</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/Wolvy89' rel='ugc'>Wolvy89</a></b><button class='button replycommentbutton' data-reply-id='516235' data-reply-author='Wolvy89'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=516235><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>10</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=516235><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>1</span></button></span><span class='commentdate'>2026-03-25 19:14&nbsp;&nbsp;<a href="" id="infocomment-516235" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-516235" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><p class='commentbox even'><span class='comment' id='comment-504058'>Tremendous breasts!</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/Bobknobil' rel='ugc'>Bobknobil</a></b><button class='button replycommentbutton' data-reply-id='504058' data-reply-author='Bobknobil'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=504058><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>16</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=504058><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-02-06 08:41&nbsp;&nbsp;<a href="" id="infocomment-504058" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-504058" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><img class='reply-to-img' alt='Reply to' width=50 height=40 src='/images/reply-to-3.png'><p class='commentbox replybox odd'><span class='comment' id='comment-539331'>They are amazing and the best part is 100% real.</span><br><br><span class='commentauthor'>Posted by <b><a href='/user/bene2026' rel='ugc'>bene2026</a></b><button class='button replycommentbutton' data-reply-id='539331' data-reply-author='bene2026'>Reply</button></span><span class='commentvotingbox'><button class='commentvotingup' data-vote=1 data-commentid=539331><img src='/images/thumbs-up-solid.svg' alt='Vote Thumbs Up'><span class='comment-upvote-count'>6</span></button> <button class='commentvotingdown' data-vote=-1 data-commentid=539331><img src='/images/thumbs-down-solid.svg' alt='Vote Thumbs Down'><span class='comment-downvote-count'>0</span></button></span><span class='commentdate'>2026-06-16 18:28&nbsp;&nbsp;<a href="" id="infocomment-539331" class="infocomment" title="Show voting info">&#x1F6C8</a>&nbsp;&nbsp;<a href="" id="reportcomment-539331" class="reportcomment" title="Report bad comment">&#9888</a></span></p><div style='clear:both'></div><div class='nestedcomments'></div><nav class='commentpagination' aria-label='Comment pages'><button type='button' data-cpage='1' class='active' aria-current='page'>1</button><button type='button' data-cpage='2'>2</button><button type='button' data-cpage='2'>Next &raquo;</button></nav></div></div></div><div class="separate" id="morelikesection"><h2>More Like Sofia Gomez</h2><div id="ml-votebar" style="display:none"></div><div id='morelikethumbs' class='thumbsblock'><div class="thumbshot" data-reasons="0"><a href="/babe/Autumn_Falls"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Autumn Falls_thumb3.jpg" alt="Autumn Falls"></a><span class="thumbtext"><a href="/babe/Autumn_Falls">Autumn Falls</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Sophie_Mudd"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Sophie Mudd_thumb3.jpg" alt="Sophie Mudd"></a><span class="thumbtext"><a href="/babe/Sophie_Mudd">Sophie Mudd</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Cece_Rose"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Cece Rose_thumb3.jpg" alt="Cece Rose"></a><span class="thumbtext"><a href="/babe/Cece_Rose">Cece Rose</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Kira_Pregiato"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Kira Pregiato_thumb3.jpg" alt="Kira Pregiato"></a><span class="thumbtext"><a href="/babe/Kira_Pregiato">Kira Pregiato</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Mati_Marroni"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Mati Marroni_thumb3.jpg" alt="Mati Marroni"></a><span class="thumbtext"><a href="/babe/Mati_Marroni">Mati Marroni</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Sarah_Bustani"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Sarah Bustani_thumb3.jpg" alt="Sarah Bustani"></a><span class="thumbtext"><a href="/babe/Sarah_Bustani">Sarah Bustani</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/HotBlockChain"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/HotBlockChain_thumb3.jpg" alt="HotBlockChain"></a><span class="thumbtext"><a href="/babe/HotBlockChain">HotBlockChain</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Devon_Shae"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Devon Shae_thumb3.jpg" alt="Devon Shae"></a><span class="thumbtext"><a href="/babe/Devon_Shae">Devon Shae</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Sierra_Cabot"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Sierra Cabot_thumb3.jpg" alt="Sierra Cabot"></a><span class="thumbtext"><a href="/babe/Sierra_Cabot">Sierra Cabot</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Alexa_Jiana"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Alexa Jiana_thumb3.jpg" alt="Alexa Jiana"></a><span class="thumbtext"><a href="/babe/Alexa_Jiana">Alexa Jiana</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Elizabeth_Anne_Pelayo"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Elizabeth Anne Pelayo_thumb3.jpg" alt="Elizabeth Anne Pelayo"></a><span class="thumbtext"><a href="/babe/Elizabeth_Anne_Pelayo">Elizabeth Anne Pelayo</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Maggie_Smoczynski"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Maggie Smoczynski_thumb3.jpg" alt="Maggie Smoczynski"></a><span class="thumbtext"><a href="/babe/Maggie_Smoczynski">Maggie Smoczynski</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Issy_Hector"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Issy Hector_thumb3.jpg" alt="Issy Hector"></a><span class="thumbtext"><a href="/babe/Issy_Hector">Issy Hector</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Jasmin_Glover"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Jasmin Glover_thumb3.jpg" alt="Jasmin Glover"></a><span class="thumbtext"><a href="/babe/Jasmin_Glover">Jasmin Glover</a></span></div><div class="thumbshot" data-reasons="0"><a href="/babe/Lesly_Marin"><img class="thumbimg lazy" width=250 height=350 data-src="/pics/Lesly Marin_thumb3.jpg" alt="Lesly Marin"></a><span class="thumbtext"><a href="/babe/Lesly_Marin">Lesly Marin</a></span></div></div><div id='editsimilararea'></div></div><div class="recentlyviewed separate" id="recentlyviewed" data-recently-viewed data-limit="10" data-exclude="41287" data-closable style="display:none"><h2><button type="button" class="rv-close" title="Hide on profile pages" aria-label="Hide recently viewed on profile pages" style="float:right;padding:0 4px;border:0;background:none;color:inherit;font-size:26px;line-height:1;cursor:pointer">&times;</button>Recently Viewed</h2><div class="thumbsblock" id="recentlyviewedthumbs"></div><p><a href="/recentlyviewed">See all recently viewed</a></p></div><script>window.bpRecentlyViewed = {"loggedIn":false,"max":40,"current":{"id":41287,"name":"Sofia Gomez","url":"\/babe\/Sofia_Gomez","thumb":"\/pics\/Sofia Gomez_thumb3.jpg","ts":0}};</script><script src="/scripts/recentlyviewed.js?v=4" defer></script><script src="/morelike.js?v=3" defer></script>
+<script type="text/javascript">
+
+function ReloadLists(options) {
+	options = options || {};
+	$.post( "/ajax-load-userlists.php", { babeid: 41287 }).always(function(data){
+		$("#favoritewidget").html(data.responseText);
+		initAddToList(options);
+	});
+}
+function initAddToList(options) {
+	options = options || {};
+  $("#unfavoritebutton").button({classes:{"ui-button":""},icons:{primary:'ui-icon-circle-check'}});
+	var $dropdown = $("#addtomylist");
+	if (!$dropdown.length) { return; }
+	var keepOpen = options.keepOpen === true || window.keepAddToListOpen === true;
+	var restoreScrollTop = typeof options.scrollTop === "number" ? options.scrollTop : null;
+	var $toggle = $dropdown.find(".addtomylist-toggle");
+	var $menu = $dropdown.find(".list-menu");
+	$toggle.off("click").on("click", function(e) {
+		e.preventDefault();
+		e.stopPropagation();
+		$dropdown.toggleClass("open");
+		$toggle.attr("aria-expanded", $dropdown.hasClass("open") ? "true" : "false");
+	});
+	$menu.off("click").on("click", function(e) {
+		e.stopPropagation();
+	});
+	if (keepOpen) {
+		$dropdown.addClass("open");
+		$toggle.attr("aria-expanded", "true");
+		if (restoreScrollTop !== null) {
+			$menu.scrollTop(restoreScrollTop);
+		}
+	}
+	$(document).off("click.addtomylist").on("click.addtomylist", function(e) {
+		if ($(e.target).closest("#addtomylist").length) { return; }
+		$dropdown.removeClass("open");
+		$toggle.attr("aria-expanded", "false");
+		window.keepAddToListOpen = false;
+	});
+	$dropdown.find(".addtomylist-checkbox").off("change").on("change", function() {
+		var scrollTop = $menu.scrollTop();
+		var listid = $(this).val();
+		var checked = $(this).is(":checked");
+		 alert("You need to be registered and logged in if you want to use this feature"); insertLoginLink(); ReloadLists(); 	});
+	$dropdown.find(".create-new-list").off("click").on("click", function(e) {
+		e.preventDefault();
+		e.stopPropagation();
+		$dropdown.removeClass("open");
+		$toggle.attr("aria-expanded", "false");
+		window.keepAddToListOpen = false;
+		 alert("You need to be registered and logged in if you want to use this feature"); insertLoginLink(); 	});
+	if (keepOpen) {
+		$dropdown.addClass("open");
+		$toggle.attr("aria-expanded", "true");
+	}
+}
+
+function CheckThumbRows() {	
+	CheckThumbRowsInBlock("#recentlyviewedthumbs");
+	CheckThumbRowsInBlock("#morelikethumbs");	
+}
+function CheckThumbRowsInBlock(selector) {
+	var itemsonfirstline = 0;
+	var itemsonlastline = 0;
+	// vote mode shows every card; .ml-off entries are hidden by the More Like filter
+	if ($(selector).hasClass("ml-voting")) { return false; }
+	var thumbs = selector + " .thumbshot:not(.ml-off)";
+	$(thumbs).show();
+	if ($(thumbs).length == 0) { return false; }
+	var topoffirstitem = $(thumbs).first().position().top;
+	var topofflastitem = 0;
+	$(thumbs).each( function() {
+		if ($(this).position().top == topoffirstitem) { itemsonfirstline++; }
+		topofflastitem = $(this).position().top;
+	});
+	$(thumbs).each( function() {
+		if ($(this).position().top == topofflastitem) { itemsonlastline++; }
+	});
+
+	if (itemsonlastline!=itemsonfirstline)
+	{
+		$(thumbs).each( function() {
+			if ($(this).position().top == topofflastitem) 
+				{ 
+					$(this).hide(); 
+				}
+		});
+	}
+}
+function insertLoginLink(){
+	$("#quickjump").remove();
+	$("#content").prepend("<div id='quickjump'>Do you want to login or register? Use these links: <a href='/login'>Login</a> | <a href='/register'>Register</a></div>");
+	$("#quickjump").toggle();
+	$("#quickjump").show();
+	$("body,html").animate(
+      {
+        scrollTop: $("#quickjump").offset().top-100
+      },
+      400 //speed
+    );
+}		
+
+function highlightTargetElement(element, highlightName) {
+	if (!element) { return; }
+	if (window.CSS && CSS.highlights && window.Highlight) {
+		var range = document.createRange();
+		range.selectNodeContents(element);
+		if (range) { CSS.highlights.set(highlightName, new Highlight(range)); }
+	}
+	else {
+		$(element).addClass("notification-target-highlight");
+	}
+	var $scrollTarget = $(element).closest(".commentbox");
+	if (!$scrollTarget.length) { $scrollTarget = $(element); }
+	$scrollTarget.addClass("notification-commentbox-highlight");
+	var scrollToTarget = function(duration) {
+		var topBuffer = Math.min(520, Math.max(320, Math.round($(window).height() * 0.45)));
+		$("html, body").stop(true).animate({ scrollTop: Math.max(0, $scrollTarget.offset().top - topBuffer) }, duration);
+	};
+	scrollToTarget(400);
+	setTimeout(function() { scrollToTarget(150); }, 300);
+	setTimeout(function() { scrollToTarget(150); }, 900);
+}
+
+function initBabeCommentButtons() {
+	$("#babecomments .replycommentbutton").button({classes:{"ui-button":""},icons:{primary:"ui-icon-arrowreturnthick-1-w"}});
+	$("#babecomments .editcommentbutton").button({classes:{"ui-button":""},icons:{primary:"ui-icon-pencil"}});
+	$("#babecomments .deletecommentbutton").button({classes:{"ui-button":""},icons:{primary:"ui-icon-trash"}});
+	$("#babecomments .showcommentvoteinfobutton").button({classes:{"ui-button":""},icons:{primary:"ui-icon-info"}});
+}
+
+function loadBabeComments(data, scrollToComments) {
+	data.babeid = 41287;
+	$("#babecomments").addClass("loading");
+	return $.ajax({ url: "/ajax-loadcomments.php", type: "post", data: data, dataType: "json" })
+		.done(function(response) {
+			if (!response || response.success !== true) {
+				showNoty("Failed to load comments", "error");
+				return;
+			}
+			$("#babecomments").html(response.message);
+			initBabeCommentButtons();
+			if (scrollToComments) {
+				$("html, body").animate({ scrollTop: Math.max(0, $("#babecomments").offset().top - 120) }, 200);
+			}
+		})
+		.fail(function() { showNoty("Failed to load comments", "error"); })
+		.always(function() { $("#babecomments").removeClass("loading"); });
+}
+
+function initBabeCommentPagination() {
+	$("#babecomments").on("click", ".commentpagination button[data-cpage]", function() {
+		if ($(this).hasClass("active")) { return; }
+		loadBabeComments({ page: parseInt($(this).attr("data-cpage"), 10) || 1 }, true);
+	});
+	$("#babecomments").on("change", "#commentsperpage", function() {
+		// Keep the first visible thread on screen when the page size changes.
+		var firstComment = $("#babecomments .commentbox:not(.replybox) .comment").first().attr("id") || "";
+		loadBabeComments({ perpage: $(this).val(), commentid: parseInt(firstComment.replace("comment-", ""), 10) || 0 }, false);
+	});
+}
+
+function highlightNotificationCommentFromUrl() {
+	var params = new URLSearchParams(window.location.search);
+	var commentId = parseInt(params.get("highlightcomment") || "0", 10);
+	if (!commentId) { return; }
+	var element = document.getElementById("comment-" + commentId);
+	if (!element && !highlightNotificationCommentFromUrl.loaded && $("#babecomments .babecommentslist").length) {
+		highlightNotificationCommentFromUrl.loaded = true;
+		loadBabeComments({ commentid: commentId }, false).done(function() {
+			highlightNotificationCommentFromUrl();
+		});
+		return;
+	}
+	highlightTargetElement(element, "notification-comment");
+}
+
+function saveComment(commentid) {
+	var comment = $("#comment-"+commentid+"-textarea").val();
+	$.post( "/ajax-savecomment.php", { commentid: commentid, comment: comment, type: 'profile' })
+	.done(function( data ) {
+		if (data.success != "true")
+		{
+			alert(data.message);
+		}
+		else
+		{
+			$("#comment-"+commentid+"-textarea").hide();
+			$("#comment-"+commentid).html(nl2br(comment));
+			$("#comment-"+commentid).show();
+		}    
+	});
+}
+function cancelSaveComment(commentid) {
+	$("#comment-"+commentid).html($("#comment-"+commentid+"-textarea").val());
+	$("#comment-"+commentid+"-textarea").hide();
+	$("#comment-"+commentid).show();
+}
+let inScrollMode = false;
+function UpdateLayout() {
+  const profBox = document.getElementById('profbox2');
+  const mainImg = document.getElementById('profimg');
+  const thumbs = document.getElementById('profselect');
+  const overlay = document.getElementById('photo-count-overlay');
+
+  // Already wrapped?
+  const existingWrapper = document.getElementById('mobile-scroll-gallery');
+
+  if (document.documentElement.clientWidth <= 768 && !inScrollMode) {  
+  var scrollWrapper;	
+    if (existingWrapper) {  
+    	scrollWrapper = existingWrapper;
+    }
+    else {    
+	    scrollWrapper = document.createElement('div');
+	    scrollWrapper.id = 'mobile-scroll-gallery';
+	    scrollWrapper.appendChild(mainImg);
+	    scrollWrapper.appendChild(thumbs);  
+	  }
+    profBox.insertBefore(scrollWrapper, profBox.firstChild);
+    if (overlay)
+    {
+	    profBox.appendChild(overlay);
+    }
+    inScrollMode = true;
+  } else if (document.documentElement.clientWidth > 768 && inScrollMode) {
+    // Restore layout
+    if (existingWrapper) {
+      profBox.insertBefore(mainImg, existingWrapper);
+      profBox.insertBefore(thumbs, existingWrapper);
+	    if (overlay)
+	    {
+	      thumbs.appendChild(overlay);
+	    }
+      existingWrapper.remove();
+      inScrollMode = false;
+    }
+  }
+}
+
+function initRightColumnHeight() {
+	var leftColumnHeight = $(".left-column").outerHeight();
+	var nameBlockHeight = $("#name-block").outerHeight();
+	var ratingBoxesHeight = $("#rating-boxes").outerHeight();
+	var personalInfoHeight = $("#personal-info-block").outerHeight();
+	var rightColumnHeight = nameBlockHeight + ratingBoxesHeight + personalInfoHeight;
+	if (rightColumnHeight > leftColumnHeight) {
+  	$("#personal-info-block").addClass("collapsed");
+		$("#toggle-info-btn").show();
+		updateRightColumnHeight();
+	} else {
+		$("#toggle-info-btn").hide();
+	}
+}
+
+function handleResizeRightColumn() {
+	var isCollapsed = $("#personal-info-block").hasClass("collapsed");
+
+	if (!isCollapsed) 
+	{ 
+		var requiredHeight = $("#personal-info-block").prop('scrollHeight');
+		$("#personal-info-block").height(requiredHeight);
+		return; 
+	}
+
+	var leftColumnHeight = $(".left-column").outerHeight();
+	var nameBlockHeight = $("#name-block").outerHeight();
+	var ratingBoxesHeight = $("#rating-boxes").outerHeight();
+	var personalInfoHeight = $("#personal-info-block").outerHeight();
+	var rightColumnHeight = nameBlockHeight + ratingBoxesHeight + personalInfoHeight;
+	$("#toggle-info-btn").show();
+	var newHeight = leftColumnHeight - nameBlockHeight - ratingBoxesHeight - 47;
+	newHeight = Math.max(newHeight, 200);
+	$("#personal-info-block").height(newHeight);
+}
+
+function updateRightColumnHeight() {
+	var leftColumnHeight = $(".left-column").outerHeight();
+	var nameBlockHeight = $("#name-block").outerHeight();
+	var ratingBoxesHeight = $("#rating-boxes").outerHeight();
+	var personalInfoHeight = $("#personal-info-block").outerHeight();
+	var rightColumnHeight = nameBlockHeight + ratingBoxesHeight + personalInfoHeight;
+	if (rightColumnHeight > leftColumnHeight) {
+		$("#toggle-info-btn").show();
+		var newHeight = leftColumnHeight - nameBlockHeight - ratingBoxesHeight - 47;
+		newHeight = Math.max(newHeight, 200);
+		$("#personal-info-block").height(newHeight);
+	} else {
+		$("#toggle-info-btn").hide();
+	}
+}
+
+function LoadWhenReady4() {
+	// do this one a bit later, after buttons are ready
+	//initRightColumnHeight();
+}
+function LoadWhenReady() {	  
+		$( window ).resize(function() {
+			CheckThumbRows();
+			UpdateLayout();
+			relocateBoxes();
+			//handleResizeRightColumn();
+	  });
+		CheckThumbRows();
+	  UpdateLayout(); 
+		initAddToList();
+		relocateBoxes();
+				/* biography text truncation */
+    const $textContent = $('p#biotext');
+    const fullText = $textContent.html();
+    const maxLength = 1750;
+    let isExpanded = false;
+    
+    function findSentenceEnd(text, startIndex) {
+        // Look for sentence endings: period, exclamation, question mark
+        const sentenceEnders = /[.!?]/g;
+        let match;
+        let lastEnd = -1;
+        
+        sentenceEnders.lastIndex = 0;
+        while ((match = sentenceEnders.exec(text)) !== null) {
+            if (match.index >= startIndex) {
+                break;
+            }
+            lastEnd = match.index + 1;
+        }
+        
+        return lastEnd;
+    }
+    
+    function truncateText(text, maxLen) {
+        if (text.length <= maxLen) {
+            return { truncated: text, remaining: "" };
+        }
+        
+        // Find the last complete sentence before maxLen
+        let cutPoint = findSentenceEnd(text, maxLen);
+        
+        // If no sentence end found before maxLen, cut at the last space before maxLen
+        if (cutPoint === -1) {
+            cutPoint = text.lastIndexOf(' ', maxLen);
+            if (cutPoint === -1) cutPoint = maxLen;
+        }
+        
+        // Skip any extra whitespace
+        while (cutPoint < text.length && text[cutPoint] === ' ') {
+            cutPoint++;
+        }
+        
+        return {
+            truncated: text.substring(0, cutPoint).trim(),
+            remaining: text.substring(cutPoint).trim()
+        };
+    }
+    
+    function initializeText() {
+        const result = truncateText(fullText, maxLength);
+        
+        if (result.remaining) {
+            $textContent.html(`
+                <span id="visible-text">${result.truncated}</span>
+                <span id="hidden-text" class="hidden-content"> ${result.remaining}</span>
+            `);
+            $('#show-more-btn').show();
+        } else {
+            $('#show-more-btn').hide();
+        }
+    }
+    
+    $('#show-more-btn').click(function() {
+        const $btn = $(this);
+        const $hiddenText = $('#hidden-text');
+        const $fadeOverlay = $('#fade-overlay');
+        
+        if (!isExpanded) {
+            // Show more
+            $hiddenText.slideDown(400, 'swing');
+            $btn.text("Show less ▲");
+            $btn.addClass('expanded');
+            isExpanded = true;
+        } else {
+            // Show less
+            $hiddenText.slideUp(400, 'swing');
+            $btn.text('Show more ▼');
+            $btn.removeClass('expanded');
+            isExpanded = false;
+            
+            // Scroll back to the beginning of the text
+            $('html, body').animate({
+                scrollTop: $('#biotext').offset().top - 100
+            }, 300);
+        }
+    });
+    
+    // Initialize the text on page load
+    initializeText();
+
+  			initBabeCommentPagination();
+		highlightNotificationCommentFromUrl();
+
+		$(".outlink").click(function() { 
+			var link = $(this).prop("href");
+			$.post( "/track", { x: link }, function( data ) {
+			});
+		});
+
+		$("#aliasinfobtn").click(function() {
+			$("#aliasinfo").slideToggle("fast");
+		})
+
+		$("#down").click(function() {
+			if ($(this).css("cursor") == "auto") { return; }
+			var countprofimg = 0;
+			$(".prof").each(function() {
+				if (!$(this).is(':hidden'))
+				{
+					countprofimg++;
+					if (countprofimg == 1)
+					{
+						$(this).hide(500);
+					}
+				}
+				else			
+				{
+					if (countprofimg > 3)
+					{
+						countprofimg++;
+					}
+					if (countprofimg == 3)
+					{
+						$(this).show(500);
+						$("#up").css({'cursor':'pointer', opacity: 1.0});
+						$("#down").css({'cursor':'auto', opacity: 0.3});
+						countprofimg++;
+					}
+					if (countprofimg > 4)
+					{
+						$("#down").css({'cursor':'pointer', opacity: 1.0});
+					}
+				}
+			});
+		});
+		$("#up").click(function() {
+			if ($(this).css("cursor") == "auto") { return; }
+			var countprofimg = 0;
+			$($(".prof").get().reverse()).each(function() {
+				if (!$(this).is(':hidden'))
+				{
+					countprofimg++;
+					if (countprofimg == 1)
+					{
+						$(this).hide(500);
+					}
+				}
+				else			
+				{
+					if (countprofimg > 3)
+					{
+						countprofimg++;
+					}
+					if (countprofimg == 3)
+					{
+						$(this).show(500);
+						$("#down").css({'cursor':'pointer', opacity: 1.0});
+						$("#up").css({'cursor':'auto', opacity: 0.3});
+						countprofimg++;
+					}
+					if (countprofimg > 4)
+					{
+						$("#up").css({'cursor':'pointer', opacity: 1.0});
+					}
+				}
+			});
+		});
+		$("#up").css({'cursor':'auto', opacity: 0.3});
+
+		$("a.img").click(function () { $("#topframe").hide(); } );
+		$( "#favoritewidget" ).on( "click", "a.removeuserlisting", function() {
+			var listid = $(this).attr('id').replace('removelisting-','');
+			$.post( "/ajax-removefrom-list.php", { babeid: 41287, listid: listid }, function( data ) {
+				if (data.success == "true")
+				{
+					ReloadLists();	
+		            window.bpTrack('remove_from_list', {'list_type': 'custom'});	
+				}
+				else
+				{
+					showNoty(data.message, "error");
+				}
+			});
+			return false;
+		});	
+		$( "#favoritewidget" ).on( "click", "#favoritebutton", function() {
+			 alert("You need to be registered and logged in if you want to use this feature"); insertLoginLink(); 		});	
+		if (window.MoreLike) {
+			MoreLike.init({"babeid":41287,"name":"Sofia Gomez","loggedIn":false,"csrf":"","filter":0,"visible":15,"reasons":[{"bit":1,"key":"family","label":"Family","help":"Related by blood or marriage: sisters, twins, mother and daughter, cousins, spouses, in-laws (e.g. married to her brother)"},{"bit":2,"key":"face","label":"Similar face","help":"Could pass for each other in the face"},{"bit":4,"key":"body","label":"Similar body","help":"Similar figure and proportions"},{"bit":8,"key":"circle","label":"Same circle or era","help":"Worked together a lot, same group of friends or creators, or active at the same time in the same scene"}]});
+		}
+		$( "#favoritewidget" ).on( "click", "#unfavoritebutton", function() {
+			$.post( "/ajax-favorite.php", { babeid: 41287, score: "-1" }, function( data ) {
+				if (data.success == "true")
+				{
+					ReloadLists();	
+		            window.bpTrack('remove_from_list', {'list_type': 'favorites'});		
+				}
+				else
+				{
+					showNoty(data.message, "error");
+				}
+			});
+		});			
+		$("#rating-user").click(openVoteModal);
+		$("#submit-vote").click(submitVote);
+		$("#close-modal").click(closeVoteModal);
+		$("#remove-vote").click(removeVote);
+
+
+		$(document).on('click', '.commentvotingbox button', function() {
+			var commentid = $(this).attr('data-commentid');
+			var vote = $(this).attr('data-vote');
+			if ($(this).hasClass("voted")) { vote = 0; }
+			$.post( "/ajax-vote-comment.php", { commentid: commentid, vote: vote, type:1 }, function( data ) {
+				if (data.success == "true")
+				{
+					var parentbox = $("#comment-"+commentid).parent();
+					parentbox.find("span.comment-upvote-count").text(data.upvotes);
+					parentbox.find("span.comment-downvote-count").text(data.downvotes);
+					if (data.currentuservote == -1)
+					{
+						parentbox.find("button.commentvotingup").removeClass("voted");
+						parentbox.find("button.commentvotingdown").addClass("voted");					
+					}
+					else if(data.currentuservote == 1)
+					{
+						parentbox.find("button.commentvotingup").addClass("voted");
+						parentbox.find("button.commentvotingdown").removeClass("voted");	
+					}
+					else
+					{
+						parentbox.find("button.commentvotingdown").removeClass("voted");	
+						parentbox.find("button.commentvotingup").removeClass("voted");
+					}
+					showNoty(data.message,'success');	
+				}
+				else
+				{
+					showNoty(data.message,'error');	
+				}
+			});
+
+		})
+		$("#showcupconversions").click(function() {
+			$("#cupconversions").toggle();
+			$(this).hide();
+			return false;
+		});
+		
+				$("#flagprofile,#editbio,#uploadphoto,#submitlink,#submitlinkbutton,#submitcomment,.reportlink").click( function() { alert("You need to be registered and logged in if you want to use this feature"); insertLoginLink(); return false; });
+		$("#babecomments").on("click", ".replycommentbutton,.reportcomment", function() { alert("You need to be registered and logged in if you want to use this feature"); insertLoginLink(); return false; });
+
+		
+
+  function submitLinkDialog() {
+      $("#dialog").html("");
+      $.ajax({
+          url: "/ajax-dialogs.php?dialog=submitlink&babeid=41287",
+          success: function(data){
+              $("#dialog").html(data);
+              $("#dialog").dialog(
+                  {
+                      title: "Submit a link",
+                      width: 650,
+                      buttons: {
+                          "Submit": function() {
+                              submitLink();
+                          },
+                          Cancel: function() {
+                              $( this ).dialog( "close" );
+                          }
+                      }
+                  }
+              );
+          }
+      });
+  };  
+
+
+  function relocateBoxes() {
+	  const ratingBoxes = document.getElementById('rating-boxes');
+	  const placeholder = document.getElementById('mobile-rating-placeholder');
+	  const profileInfo = document.getElementById('profile-info');
+
+    const nameBlock = document.getElementById('name-block');
+    const mainContainer = document.querySelector('.main-container');
+    const rightColumn = document.querySelector('.right-column');
+    
+    if (document.documentElement.clientWidth <= 768) {
+      if (nameBlock.parentNode === profileInfo) {
+          mainContainer.insertBefore(nameBlock, mainContainer.firstChild);
+          nameBlock.classList.add('mobile-top');
+      }
+      /*if (ratingBoxes.parentNode !== placeholder) {
+        placeholder.appendChild(ratingBoxes);
+      }*/
+    } else {
+      if (nameBlock.parentNode === mainContainer) {
+          profileInfo.insertBefore(nameBlock, profileInfo.firstChild);
+          nameBlock.classList.remove('mobile-top');
+      }
+      /*if (ratingBoxes.parentNode !== profileInfo) {
+        profileInfo.appendChild(ratingBoxes);
+      }*/
+    }
+  }
+
+  let currentRating = 0; // Current user rating
+  let selectedRating = 0; // Rating selected in modal
+  
+  function openVoteModal() {
+  				alert("You need to be registered and logged in if you want to use this feature"); insertLoginLink();
+		  }
+
+  function closeVoteModal() {
+      $('#vote-modal').fadeOut(300);
+      selectedRating = 0;
+      resetStarDisplay();
+  }
+
+  function updateStarDisplay() {
+      $('.star-button').each(function(index) {
+          const rating = index + 1;
+          if (rating <= selectedRating) {
+              $(this).addClass('active');
+          } else {
+              $(this).removeClass('active');
+          }
+      });
+  }
+
+  function resetStarDisplay() {
+      $('.star-button').removeClass('active hover-active');
+  }
+
+  function updateRatingText() {
+      const text = selectedRating > 0 ? `${selectedRating}/10` : 'Select a rating';
+      $('#rating-text').text(text);
+            if ((selectedRating > 0) && (selectedRating < 6)) {
+					//$('#rating-text').text(`Votes under 6 seem overly negative. Please be reasonable and don't try to manipulate her ranking.`);
+			}
+			  }
+
+  function updateSubmitButton() {
+      const submitBtn = $('#submit-vote');
+      if (selectedRating > 0 && selectedRating !== currentRating) {
+          submitBtn.prop('disabled', false);
+      } else {
+          submitBtn.prop('disabled', true);
+      }
+  }
+
+  function submitVote() {
+      if (selectedRating === 0) return;
+      
+      const submitBtn = $('#submit-vote');
+      const spinner = $('#loading-spinner');
+      
+      // Show loading state
+      submitBtn.prop('disabled', true).text('Submitting...');
+      spinner.show();
+      
+      // Make AJAX call
+      $.ajax({
+          url: '/ajax-vote-profile.php',
+          method: 'GET',
+          data: {
+              x: selectedRating,
+              k: 41287					
+          },
+          success: function(response) {
+              currentRating = selectedRating;
+              $('#user-rating-display').text(selectedRating);
+              
+              closeVoteModal();
+              
+              $("#rating-score").html(`★ ${currentRating}<small>/10</small>`);
+              $("#rating-note").text('Your Rating');
+          },
+          error: function(xhr, status, error) {
+              alert('Error submitting vote. Please try again.');
+          },
+          complete: function() {
+              // Reset button state
+              submitBtn.prop('disabled', false).text('Submit Rating');
+              spinner.hide();
+          }
+      });
+  }
+
+  function removeVote() {
+      const submitBtn = $('#submit-vote');
+      const removeBtn = $('#remove-vote');
+      const spinner = $('#loading-spinner');
+      
+      // Show loading state
+      removeBtn.prop('disabled', true).text('Removing...');
+      submitBtn.prop('disabled', true);
+      spinner.show();
+      
+      // Make AJAX call to remove vote
+      $.ajax({
+          url: '/ajax-vote-profile.php',
+          method: 'GET',
+          data: {
+              x: "X",
+              k: 41287		
+          },
+          success: function(response) {
+              // Update the displayed rating
+              currentRating = 0;
+              selectedRating = 0;
+              $('#user-rating-display').text('Rate');
+              
+              // Close modal
+              closeVoteModal();
+              
+              $("#rating-score").html(`★ `);
+              $("#rating-note").text('Click To Rate');
+          },
+          error: function(xhr, status, error) {
+              alert('Error removing vote. Please try again.');
+          },
+          complete: function() {
+              // Reset button state
+              removeBtn.prop('disabled', false).text('Remove Rating');
+              submitBtn.prop('disabled', false);
+              spinner.hide();
+          }
+      });
+  }
+
+  // Star hover effects
+  $('.star-button').hover(
+      function() {
+          const hoverRating = parseInt($(this).data('rating'));
+          $('.star-button').each(function(index) {
+              const rating = index + 1;
+              if (rating <= hoverRating) {
+                  $(this).addClass('hover-active');
+              } else {
+                  $(this).removeClass('hover-active');
+              }
+          });          
+      },
+      function() {
+          $('.star-button').removeClass('hover-active');
+          //updateRatingText();
+      }
+  );
+
+  // Star click handler
+  $('.star-button').click(function() {
+      selectedRating = parseInt($(this).data('rating'));
+      updateStarDisplay();
+      updateRatingText();
+      updateSubmitButton();
+  });
+
+  // Close modal when clicking outside
+  $(window).click(function(event) {
+      if (event.target.id === 'vote-modal') {
+          closeVoteModal();
+      }
+  });
+
+  // Close modal with Escape key
+  $(document).keydown(function(event) {
+      if (event.key === 'Escape') {
+          closeVoteModal();
+      }
+  });
+	window.parent.getScript('https://www.babepedia.com/fancybox6/fancybox/fancybox.umd.js',function(){
+
+	    var giftofspeed = document.createElement('link');
+	    giftofspeed.rel = 'stylesheet';
+	    giftofspeed.href = 'https://www.babepedia.com/fancybox6/fancybox/fancybox.css';
+	    giftofspeed.type = 'text/css';
+	    var godefer = document.getElementsByTagName('link')[0];
+	    godefer.parentNode.insertBefore(giftofspeed, godefer);
+	    var compactcss = document.createElement('link');
+	    compactcss.rel = 'stylesheet';
+	    compactcss.href = 'https://www.babepedia.com/fancybox6/fancybox/fancybox.compactmode.css';
+	    compactcss.type = 'text/css';
+	    godefer.parentNode.insertBefore(compactcss, godefer);	
+	    $('#profbox2 a[rel="gallery"]').click(function() {
+	        $(".useruploads2 img.lazy[data-src]").each( function() {
+	        	$(this).attr("src",$(this).attr("data-src"));
+	        	$(this).removeAttr("data-src");
+	        	$(this).removeClass("lazy");
+	        });
+	    });	    
+        Fancybox.bind('[rel="gallery"]', {			  
+		  groupAll : true,
+		  plugins: { Compactmode: window.Compactmode },
+		  Compactmode: { mediaQuery: "(max-width: 578px), (max-height: 578px)" },
+		  dragToClose: false,
+
+		  idle: false,
+
+		  // v5 Images.zoom -> top-level zoomEffect; v5 Images.wheel -> top-level wheel
+		  zoomEffect: true,
+		  wheel: "slide",
+
+		  Carousel: {
+		    transition: "crossfade",
+		    friction: 0.12,
+
+		    // v5 Carousel.preload moved to the Lazyload plugin
+		    Lazyload: {
+		      preload: 1,
+		    },
+
+		    Toolbar: {
+		      display: {
+		        left: [],
+		        middle: ["counter"],
+		        right: ["zoomIn", "autoplay", "fullscreen", "download", "close"],
+		      },
+		    },
+
+		    // v5 Images -> Carousel.Zoomable; v5 contentClick -> Panzoom.clickAction
+		    Zoomable: {
+		      Panzoom: {
+		        clickAction: "toggleCover",
+		        wheelAction: false,
+		        panMode: "mousemove",
+		        mouseMoveFactor: 1.1,
+		      },
+		    },
+
+		    Thumbs: {
+		      type: 'modern',
+		    },
+		  },
+
+		  on: {
+		    'Carousel.ready Carousel.change': (fancybox) => {
+		      const container = fancybox.getContainer();
+		      const thumbSrc = fancybox.getSlide() && fancybox.getSlide().thumbSrc;
+		      if (container && thumbSrc) {
+		        container.style.setProperty('--bg-image', `url("${thumbSrc}")`);
+		      }
+		    },
+		  },
+		});
+	});
+};
+</script>
+
+<script>
+(function () {
+	const undressLink = document.getElementById('undressherbutton');
+	if (!undressLink) {
+		return;
+	}
+
+	const undressLabel = undressLink.querySelector('span');
+	if (undressLabel) {
+		undressLabel.textContent = 'Undress Her';
+	}
+
+	let imageUrl = "https:\/\/www.babepedia.com\/pics\/Sofia%20Gomez.jpg";
+	if (!imageUrl) {
+		const firstImage = document.querySelector('#profimg img, #mobile-scroll-gallery img, #gallery img, .gallery .thumbnail img');
+		if (firstImage) {
+			imageUrl = new URL(firstImage.currentSrc || firstImage.src, window.location.origin).href;
+		}
+	}
+
+	if (imageUrl) {
+		undressLink.href = 'https://clothoff.app/r/babepediacombutton?image=' + encodeURIComponent(imageUrl);
+	}
+})();
+</script>    </main>
+    <div class="sidebar">
+            <aside class="right_side sticky">      
+        <div class="sidebar_block" id="top25">
+            <h2>Babes Top 25</h2><span id="direct"></span><ol class="lists"><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Alexandra Daddario_thumb.jpg,pics/Alexandra Daddario2_thumb.jpg,pics/Alexandra Daddario3_thumb.jpg,pics/Alexandra Daddario4_thumb.jpg","Alexandra_Daddario")' href='/babe/Alexandra_Daddario'>Alexandra Daddario<span id='Alexandra_Daddario'></span></a></li><li class='marked-position position-move-down'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Monica Bellucci_thumb.jpg,pics/Monica Bellucci2_thumb.jpg,pics/Monica Bellucci3_thumb.jpg,pics/Monica Bellucci4_thumb.jpg","Monica_Bellucci")' href='/babe/Monica_Bellucci'>Monica Bellucci<span id='Monica_Bellucci'></span></a></li><li><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Nicola Cavanis_thumb.jpg,pics/Nicola Cavanis2_thumb.jpg,pics/Nicola Cavanis3_thumb.jpg,pics/Nicola Cavanis4_thumb.jpg","Nicola_Cavanis")' href='/babe/Nicola_Cavanis'>Nicola Cavanis<span id='Nicola_Cavanis'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Laura Oganessian_thumb.jpg,pics/Laura Oganessian2_thumb.jpg,pics/Laura Oganessian3_thumb.jpg,pics/Laura Oganessian4_thumb.jpg","Laura_Oganessian")' href='/babe/Laura_Oganessian'>Laura Oganessian<span id='Laura_Oganessian'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Madeline Hope_thumb.jpg,pics/Madeline Hope2_thumb.jpg,pics/Madeline Hope3_thumb.jpg,pics/Madeline Hope4_thumb.jpg","Madeline_Hope")' href='/babe/Madeline_Hope'>Madeline Hope<span id='Madeline_Hope'></span></a></li><li class='marked-position position-move-down'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Sydney Sweeney_thumb.jpg,pics/Sydney Sweeney2_thumb.jpg,pics/Sydney Sweeney3_thumb.jpg,pics/Sydney Sweeney5_thumb.jpg","Sydney_Sweeney")' href='/babe/Sydney_Sweeney'>Sydney Sweeney<span id='Sydney_Sweeney'></span></a></li><li class='marked-position position-move-down'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Cristy Ren_thumb.jpg,pics/Cristy Ren2_thumb.jpg,pics/Cristy Ren3_thumb.jpg,pics/Cristy Ren4_thumb.jpg","Cristy_Ren")' href='/babe/Cristy_Ren'>Cristy Ren<span id='Cristy_Ren'></span></a></li><li class='marked-position position-move-down'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Scarlett Johansson_thumb.jpg,pics/Scarlett Johansson2_thumb.jpg,pics/Scarlett Johansson3_thumb.jpg,pics/Scarlett Johansson4_thumb.jpg","Scarlett_Johansson")' href='/babe/Scarlett_Johansson'>Scarlett Johansson<span id='Scarlett_Johansson'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Emily Ratajkowski_thumb.jpg,pics/Emily Ratajkowski2_thumb.jpg,pics/Emily Ratajkowski3_thumb.jpg,pics/Emily Ratajkowski4_thumb.jpg","Emily_Ratajkowski")' href='/babe/Emily_Ratajkowski'>Emily Ratajkowski<span id='Emily_Ratajkowski'></span></a></li><li class='marked-position position-move-down'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Cece Rose_thumb.jpg,pics/Cece Rose2_thumb.jpg,pics/Cece Rose3_thumb.jpg,pics/Cece Rose4_thumb.jpg","Cece_Rose")' href='/babe/Cece_Rose'>Cece Rose<span id='Cece_Rose'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Marina Nabokina_thumb.jpg,pics/Marina Nabokina2_thumb.jpg,pics/Marina Nabokina3_thumb.jpg,pics/Marina Nabokina4_thumb.jpg","Marina_Nabokina")' href='/babe/Marina_Nabokina'>Marina Nabokina<span id='Marina_Nabokina'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Diora Baird_thumb.jpg,pics/Diora Baird2_thumb.jpg,pics/Diora Baird3_thumb.jpg,pics/Diora Baird4_thumb.jpg","Diora_Baird")' href='/babe/Diora_Baird'>Diora Baird<span id='Diora_Baird'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Margot Robbie_thumb.jpg,pics/Margot Robbie2_thumb.jpg,pics/Margot Robbie3_thumb.jpg,pics/Margot Robbie4_thumb.jpg","Margot_Robbie")' href='/babe/Margot_Robbie'>Margot Robbie<span id='Margot_Robbie'></span></a></li><li class='marked-position position-move-down'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Marilyn Lange_thumb.jpg,pics/Marilyn Lange2_thumb.jpg,pics/Marilyn Lange3_thumb.jpg,pics/Marilyn Lange4_thumb.jpg","Marilyn_Lange")' href='/babe/Marilyn_Lange'>Marilyn Lange<span id='Marilyn_Lange'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Salma Hayek_thumb.jpg,pics/Salma Hayek2_thumb.jpg,pics/Salma Hayek3_thumb.jpg,pics/Salma Hayek4_thumb.jpg","Salma_Hayek")' href='/babe/Salma_Hayek'>Salma Hayek<span id='Salma_Hayek'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Nata Lee_thumb.jpg,pics/Nata Lee2_thumb.jpg,pics/Nata Lee3_thumb.jpg,pics/Nata Lee4_thumb.jpg","Nata_Lee")' href='/babe/Nata_Lee'>Nata Lee<span id='Nata_Lee'></span></a></li><li class='marked-position position-move-down'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Jennifer Connelly_thumb.jpg,pics/Jennifer Connelly2_thumb.jpg,pics/Jennifer Connelly3_thumb.jpg,pics/Jennifer Connelly4_thumb.jpg","Jennifer_Connelly")' href='/babe/Jennifer_Connelly'>Jennifer Connelly<span id='Jennifer_Connelly'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Ella Cervetto_thumb.jpg,pics/Ella Cervetto2_thumb.jpg,pics/Ella Cervetto3_thumb.jpg,pics/Ella Cervetto4_thumb.jpg","Ella_Cervetto")' href='/babe/Ella_Cervetto'>Ella Cervetto<span id='Ella_Cervetto'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Olivia Dunne_thumb.jpg,pics/Olivia Dunne2_thumb.jpg,pics/Olivia Dunne3_thumb.jpg,pics/Olivia Dunne4_thumb.jpg","Olivia_Dunne")' href='/babe/Olivia_Dunne'>Olivia Dunne<span id='Olivia_Dunne'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Comatozze_thumb.jpg,pics/Comatozze2_thumb.jpg,pics/Comatozze3_thumb.jpg,pics/Comatozze4_thumb.jpg","Comatozze")' href='/babe/Comatozze'>Comatozze<span id='Comatozze'></span></a></li><li class='marked-position position-move-down'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Ana de Armas_thumb.jpg,pics/Ana de Armas2_thumb.jpg,pics/Ana de Armas3_thumb.jpg,pics/Ana de Armas4_thumb.jpg","Ana_de_Armas")' href='/babe/Ana_de_Armas'>Ana de Armas<span id='Ana_de_Armas'></span></a></li><li><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Alejandra Guilmant_thumb.jpg,pics/Alejandra Guilmant2_thumb.jpg,pics/Alejandra Guilmant3_thumb.jpg,pics/Alejandra Guilmant4_thumb.jpg","Alejandra_Guilmant")' href='/babe/Alejandra_Guilmant'>Alejandra Guilmant<span id='Alejandra_Guilmant'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Mia Melano_thumb.jpg,pics/Mia Melano2_thumb.jpg,pics/Mia Melano3_thumb.jpg,pics/Mia Melano4_thumb.jpg","Mia_Melano")' href='/babe/Mia_Melano'>Mia Melano<span id='Mia_Melano'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Amy (Spunky Angels)_thumb.jpg,pics/Amy (Spunky Angels)2_thumb.jpg,pics/Amy (Spunky Angels)3_thumb.jpg,pics/Amy (Spunky Angels)4_thumb.jpg","Amy_(Spunky_Angels)")' href='/babe/Amy_%28Spunky_Angels%29'>Amy (Spunky Angels)<span id='Amy_(Spunky_Angels)'></span></a></li><li class='marked-position position-move-up'><a class='thumbnail thumbnail-right' onmouseover='showthumbs("pics/Eva Green_thumb.jpg,pics/Eva Green2_thumb.jpg,pics/Eva Green3_thumb.jpg,pics/Eva Green4_thumb.jpg","Eva_Green")' href='/babe/Eva_Green'>Eva Green<span id='Eva_Green'></span></a></li></ol>            <a href='/top100' class="button regularbutton">Babes Top 100</a>
+        </div>    
+        <div class='sidebar_block' id="mostviewed"><h2>10 Most Viewed</h2>
+            <ol class="lists"><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Ellie James_thumb.jpg,pics/Ellie James2_thumb.jpg,pics/Ellie James3_thumb.jpg,pics/Ellie James4_thumb.jpg","topviews-Ellie_James")' href='/babe/Ellie_James'>Ellie James<span id='topviews-Ellie_James'></span></a></li><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Mila Azul_thumb.jpg,pics/Mila Azul2_thumb.jpg,pics/Mila Azul3_thumb.jpg,pics/Mila Azul4_thumb.jpg","topviews-Mila_Azul")' href='/babe/Mila_Azul'>Mila Azul<span id='topviews-Mila_Azul'></span></a></li><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Nancy Ace_thumb.jpg,pics/Nancy Ace2_thumb.jpg,pics/Nancy Ace3_thumb.jpg,pics/Nancy Ace4_thumb.jpg","topviews-Nancy_Ace")' href='/babe/Nancy_Ace'>Nancy Ace<span id='topviews-Nancy_Ace'></span></a></li><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Eve Sweet_thumb.jpg,pics/Eve Sweet2_thumb.jpg,pics/Eve Sweet3_thumb.jpg,pics/Eve Sweet4_thumb.jpg","topviews-Eve_Sweet")' href='/babe/Eve_Sweet'>Eve Sweet<span id='topviews-Eve_Sweet'></span></a></li><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Little Caprice_thumb.jpg,pics/Little Caprice2_thumb.jpg,pics/Little Caprice3_thumb.jpg,pics/Little Caprice4_thumb.jpg","topviews-Little_Caprice")' href='/babe/Little_Caprice'>Little Caprice<span id='topviews-Little_Caprice'></span></a></li><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Sydney Sweeney_thumb.jpg,pics/Sydney Sweeney2_thumb.jpg,pics/Sydney Sweeney3_thumb.jpg,pics/Sydney Sweeney5_thumb.jpg","topviews-Sydney_Sweeney")' href='/babe/Sydney_Sweeney'>Sydney Sweeney<span id='topviews-Sydney_Sweeney'></span></a></li><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Putri Cinta_thumb.jpg,pics/Putri Cinta2_thumb.jpg,pics/Putri Cinta3_thumb.jpg,pics/Putri Cinta4_thumb.jpg","topviews-Putri_Cinta")' href='/babe/Putri_Cinta'>Putri Cinta<span id='topviews-Putri_Cinta'></span></a></li><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Livia (Photodromm)_thumb.jpg,pics/Livia (Photodromm)2_thumb.jpg,pics/Livia (Photodromm)3_thumb.jpg,pics/Livia (Photodromm)4_thumb.jpg","topviews-Livia_(Photodromm)")' href='/babe/Livia_%28Photodromm%29'>Livia (Photodromm)<span id='topviews-Livia_(Photodromm)'></span></a></li><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Gloria Sol_thumb.jpg,pics/Gloria Sol2_thumb.jpg,pics/Gloria Sol3_thumb.jpg,pics/Gloria Sol4_thumb.jpg","topviews-Gloria_Sol")' href='/babe/Gloria_Sol'>Gloria Sol<span id='topviews-Gloria_Sol'></span></a></li><li><a class='thumbnail thumbnail-left' onmouseover='showthumbs("pics/Aly Brown_thumb.jpg,pics/Aly Brown2_thumb.jpg,pics/Aly Brown3_thumb.jpg,pics/Aly Brown4_thumb.jpg","topviews-Aly_Brown")' href='/babe/Aly_Brown'>Aly Brown<span id='topviews-Aly_Brown'></span></a></li></ol>            <a href='/mostviewed100' class='button regularbutton'>100 Most Viewed</a>
+        </div>
+        <div class="sidebar_block"><h2>Random Babe</h2>
+        <div class="thumbshot thumbshotsmall menuthumb"><a href="/babe/Natalia_Mallmann" title="Natalia Mallmann profile"><img class="lazy" width="160" height="224" data-src="/pics/Natalia%20Mallmann_thumb.jpg" alt="Natalia Mallmann profile photo"><span class="thumbtextsmall">Natalia Mallmann</span></a></div>            <a href='/risingstars' class='button regularbutton'>Rising Stars</a>
+        </div>
+      </aside>    </div>
+
+    <footer>
+      <section class="ft-main">
+        <div class="ft-main-item">
+          <h3 class="ft-title">Babepedia Best Archives</h3>
+          <ul>
+            <li><a href='/playboyplaymates' title='Playboy Playmate Of The Month List'>Playboy Playmates Of The Month</a></li>
+            <li><a href='/penthousepets' title='Penthouse Pet Of The Month List'>Penthouse Pet Of The Month</a></li>
+            <li><a href='/hustlerhoneys' title='Hustler Honey List'>Hustler Honeys</a></li>        
+            <li><a href='/babeofthemonth' title='Babe Of The Month Archive'>Babe Of The Month</a></li>          </ul>
+          <h3 class="ft-title">OnlyFans</h3>
+          <ul>
+            <li><a href="/onlyfans">Best OnlyFans Search</a></li>
+            <li><a href="/free-onlyfans">Free OnlyFans</a></li>
+            <li><a href="/asian-onlyfans">Asian OnlyFans</a></li>
+            <li><a href="/free-onlyfans">Free OnlyFans</a></li>
+            <li><a href="/milf-onlyfans">MILF OnlyFans</a></li>
+            <li><a href="/latina-onlyfans">Latina OnlyFans</a></li>
+            <li><a href="/onlyfanstop100">OnlyFans Top 100</a></li>
+        </ul>
+        </div>
+        <div class="ft-main-item">
+          <h3 class="ft-title">Babepedia Lists</h3>
+          <ul>
+            <li><a href="/top100">Babes Top 100</a></li>
+            <li><a href="/mostviewed100">100 Most Viewed</a></li>
+            <li><a href="/birthdays">Todays Birthdays</a></li>
+            <li><a href="/milfpornstartop100">MILF Pornstar Top 100</a></li>
+            <li><a href="/pornstartop100">Pornstar Top 100</a></li>
+            <li><a href="/lists#community-collections">Community Collections</a></li>
+            <li><a href="/babeshow">Babeshow</a></li>
+            <li><a href="/top100countries">Top 100 Countries</a> / <a href="/topstates">States/Provinces/...</a></li>
+            <li><a href="/lists">All Lists</a></li>
+          </ul>
+          <h3 class="ft-title">Newest Additions</h3>
+          <ul>
+            <li><a href="/newestbabes">Newest Babes</a></li>
+            <li><a href="/newest">Newest Babes & Galleries</a></li>
+            <li><a href="/risingstars">Rising Stars</a></li>
+        </ul>
+        </div>
+        <div class="ft-main-item">
+          <h3 class="ft-title">Other Pages</h3>
+          <ul>            
+            <li><a href="/blog">Babepedia Blog</a></li>
+                        <li><a href="/faq">FAQ / Help Center</a></li>
+            <li><a href="/feedback">Feedback & Ideas</a></li>
+            <li><a href="/fansigns">Babepedia Fansigns</a></li>
+            <li><a href="/source">Sites & Sources</a></li>
+            <li><a href="/suggestbabe">Suggest A Babe</a></li>
+            <li><a href="/webmasters">Webmasters</a></li>
+            <li><span itemscope itemtype="http://schema.org/Organization"><meta itemprop="name" content="Babepedia"><link itemprop="url" href="https://www.babepedia.com/"><a itemprop="sameAs" href="https://x.com/Babepedia" rel="nofollow">@Babepedia on X</a></span></li>
+            <li><a href="/feed">RSS Feed</a></li>
+            <li><a href="/advancedsearch">Advanced Search</a></li>
+            <li><a href="/stats">Babepedia Statistics</a></li>
+          </ul>
+        </div>
+        <div class="ft-main-item">
+          <img class='lazy' style='width:200px;height:100px;display:block' data-src='/images/logo2020-trans.png' alt='logo (transparent)'>
+          <input type="checkbox" name="light-switch" id="light-switch"/>
+<label for="light-switch" id="light-switch-label"><span id="lslabel">Lightswitch</span>
+  <div class="screw"></div>
+  <div class="switch"></div>
+  <div class="screw"></div>
+</label>
+        </div>
+      </section>
+      <!-- Footer legal -->
+      <section class="ft-legal">
+        <ul class="ft-legal-list">
+          <li><a href="/privacy-terms-2257-dmca#tos" rel=nofollow>Terms &amp; Conditions + Privacy Policy + 2257</a></li>
+          <li><a href="/contact">Contact</a></li>
+          <li>&copy; 2026 Copyright Babepedia</li>
+        </ul>
+      </section>
+    </footer>    
+    </div>
+        <div id="dialog"></div><script type="text/javascript">
+    var lights = 0;</script>
+<script src="/allpages.js?v=12" defer></script><script src="/allpages-fix.js?v=5" defer></script></body></html>
