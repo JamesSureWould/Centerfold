@@ -274,7 +274,7 @@ class JobOut(BaseModel):
 class ProviderMetaOut(BaseModel):
     provider_key: str
     display_name: str
-    category: Literal["celebs", "adult", "reddit"]
+    category: Literal["celebs", "models", "adult", "reddit"]
     supports_trending: bool
     enabled: bool
     configured: bool
@@ -282,7 +282,7 @@ class ProviderMetaOut(BaseModel):
 
 class DiscoverCardOut(BaseModel):
     provider: str
-    category: Literal["celebs", "adult", "reddit"]
+    category: Literal["celebs", "models", "adult", "reddit"]
     external_id: str
     display_name: str
     aliases: list[str] = Field(default_factory=list)
@@ -320,7 +320,7 @@ class DiscoverSearchOut(BaseModel):
 
 class DiscoverProfilePreviewOut(BaseModel):
     provider: str
-    category: Literal["celebs", "adult", "reddit"]
+    category: Literal["celebs", "models", "adult", "reddit"]
     external_id: str
     display_name: str
     aliases: list[str] = Field(default_factory=list)
