@@ -116,24 +116,38 @@ class DownloadRunOutcome:
     exit_code: int
     used_cookies: bool
     log_lines: int
+    profile_slug: str | None = None
+    max_items_applied: int | None = None
+    reached_item_limit: bool = False
 
 
 class DownloadRunner:
-    """Executes gallery-dl or yt-dlp safely into /media/_Inbox/<job_id>/ with metadata sidecars enabled."""
+    """Executes gallery-dl or yt-dlp safely into /data/_Inbox/<job_id>/ with metadata sidecars enabled."""
 
     def __init__(
         self,
         *,
         storage: StorageManager,
         cookies_path: Path,
+        archives_dir: Path | None = None,
         timeout_sec: int = 1800,
     ) -> None:
         self.storage = storage
         self.cookies_path = cookies_path.resolve()
+        self.archives_dir = (archives_dir or (storage.cache_dir / "archives")).resolve()
         self.timeout_sec = max(30, int(timeout_sec))
 
     def has_cookies(self) -> bool:
         return self.cookies_path.is_file() and self.cookies_path.stat().st_size > 0
+
+    def _resolve_archive_file(self, profile_slug: str, tool: ResolvedTool) -> Path:
+        safe_slug = re.sub(r"[^a-z0-9_-]+", "_", (profile_slug or "default").lower()).strip("_") or "default"
+        ext = "sqlite3" if tool == "gallery-dl" else "txt"
+        self.archives_dir.mkdir(parents=True, exist_ok=True)
+        candidate = (self.archives_dir / f"{safe_slug}.{ext}").resolve()
+        if not str(candidate).startswith(str(self.archives_dir) + "/"):
+            raise ValueError("Archive path escaped archives directory.")
+        return candidate
 
     def build_command(
         self,
@@ -141,13 +155,31 @@ class DownloadRunner:
         tool: ResolvedTool,
         url: str,
         staging_dir: Path,
+        profile: Any | None = None,
+        max_items_override: int | None = None,
     ) -> tuple[list[str], bool]:
         """
         Construct the exact argv list for subprocess execution (shell=False, '--' before URL).
-        Automatically attaches --cookies /config/cookies.txt when present.
+        Applies strictly typed per-source DownloadSourceProfile settings (max_items, pacing,
+        media filter, max filesize, incremental download archive) plus --cookies when present.
         """
         clean_url, _ = validate_download_url(url)
         use_cookies = self.has_cookies()
+
+        effective_max_items = (
+            max_items_override
+            if max_items_override is not None
+            else (getattr(profile, "max_items", None) if profile is not None else None)
+        )
+        if effective_max_items is not None:
+            effective_max_items = max(1, min(int(effective_max_items), 10000))
+
+        sleep_sec = float(getattr(profile, "sleep_request_sec", 1.0)) if profile is not None else 1.0
+        sleep_sec = max(0.0, min(sleep_sec, 30.0))
+        media_filter = str(getattr(profile, "media_filter", "all") or "all") if profile is not None else "all"
+        use_archive = bool(getattr(profile, "use_archive", False)) if profile is not None else False
+        max_filesize_mb = getattr(profile, "max_filesize_mb", None) if profile is not None else None
+        profile_slug = str(getattr(profile, "slug", "default") or "default") if profile is not None else "default"
 
         if tool == "gallery-dl":
             cmd = [
@@ -155,10 +187,19 @@ class DownloadRunner:
                 "--write-metadata",
                 "--no-mtime",
                 "--sleep-request",
-                "1.0",
+                f"{sleep_sec:.1f}" if sleep_sec.is_integer() else f"{sleep_sec:.2f}",
                 "-d",
                 str(staging_dir),
             ]
+            if effective_max_items is not None:
+                cmd.extend(["--range", f"1-{effective_max_items}"])
+            if media_filter == "images":
+                cmd.extend(["--filter", "extension not in ('mp4', 'webm', 'mov', 'mkv', 'm4v')"])
+            elif media_filter == "videos":
+                cmd.extend(["--filter", "extension in ('mp4', 'webm', 'mov', 'mkv', 'm4v', 'gif')"])
+            if use_archive:
+                archive_file = self._resolve_archive_file(profile_slug, "gallery-dl")
+                cmd.extend(["--download-archive", str(archive_file)])
             if use_cookies:
                 cmd.extend(["--cookies", str(self.cookies_path)])
             cmd.extend(["--", clean_url])
@@ -171,13 +212,24 @@ class DownloadRunner:
             "--no-overwrites",
             "--restrict-filenames",
             "--sleep-requests",
-            "1",
+            str(int(round(sleep_sec))) if sleep_sec.is_integer() else f"{sleep_sec:.2f}",
             "--newline",
             "-P",
             str(staging_dir),
             "-o",
             "%(title).120B [%(id)s].%(ext)s",
         ]
+        if effective_max_items is not None:
+            cmd.extend(["--max-downloads", str(effective_max_items)])
+            # When incremental archive is active, omit --playlist-end so yt-dlp skips
+            # already-downloaded posts and backfills up to effective_max_items new items.
+            if not use_archive:
+                cmd.extend(["--playlist-end", str(effective_max_items)])
+        if max_filesize_mb is not None and int(max_filesize_mb) > 0:
+            cmd.extend(["--max-filesize", f"{int(max_filesize_mb)}M"])
+        if use_archive:
+            archive_file = self._resolve_archive_file(profile_slug, "yt-dlp")
+            cmd.extend(["--download-archive", str(archive_file)])
         if use_cookies:
             cmd.extend(["--cookies", str(self.cookies_path)])
         cmd.extend(["--", clean_url])
@@ -189,10 +241,12 @@ class DownloadRunner:
         job_id: str,
         url: str,
         tool: ResolvedTool,
+        profile: Any | None = None,
+        max_items_override: int | None = None,
         log_callback: Callable[[str, str], None] | None = None,
     ) -> DownloadRunOutcome:
         """
-        Run gallery-dl or yt-dlp strictly inside /media/_Inbox/<job_id>/.
+        Run gallery-dl or yt-dlp strictly inside /data/_Inbox/<job_id>/.
         Streams stdout/stderr lines live to log_callback(message, level).
         """
         def _emit(msg: str, level: str = "INFO") -> None:
@@ -207,12 +261,26 @@ class DownloadRunner:
             )
 
         staging_dir = self.storage.resolve_inbox_job_dir(job_id)
-        cmd, used_cookies = self.build_command(tool=tool, url=url, staging_dir=staging_dir)
+        cmd, used_cookies = self.build_command(
+            tool=tool,
+            url=url,
+            staging_dir=staging_dir,
+            profile=profile,
+            max_items_override=max_items_override,
+        )
         cmd[0] = binary
 
+        effective_max_items = (
+            max_items_override
+            if max_items_override is not None
+            else (getattr(profile, "max_items", None) if profile is not None else None)
+        )
+        profile_slug = str(getattr(profile, "slug", "default")) if profile is not None else None
+        limit_note = f", max_items={effective_max_items}" if effective_max_items is not None else ""
+        profile_note = f", profile={profile_slug}" if profile_slug else ""
         _emit(
             f"Starting {tool} into /data/_Inbox/{staging_dir.name}/ "
-            f"(cookies={'enabled' if used_cookies else 'none'}, metadata=enabled).",
+            f"(cookies={'enabled' if used_cookies else 'none'}, metadata=enabled{profile_note}{limit_note}).",
             "INFO",
         )
 
@@ -241,7 +309,6 @@ class DownloadRunner:
                     level = "WARNING"
                 if level == "ERROR":
                     tail_errors.append(line)
-                # Keep logs bounded and responsive
                 if line_count <= 400:
                     _emit(f"[{tool}] {line}", level)
 
@@ -254,7 +321,9 @@ class DownloadRunner:
                 retryable=True,
             ) from exc
 
-        if exit_code != 0:
+        # yt-dlp returns exit code 101 cleanly when --max-downloads limit is reached
+        reached_limit = tool == "yt-dlp" and exit_code == 101 and effective_max_items is not None
+        if exit_code != 0 and not reached_limit:
             err_hint = tail_errors[-1] if tail_errors else f"exited with status {exit_code}"
             raise DownloadExecutionError(
                 f"{tool} failed (code {exit_code}): {err_hint}",
@@ -262,11 +331,18 @@ class DownloadRunner:
                 exit_code=exit_code,
             )
 
-        _emit(f"{tool} finished cleanly (exit code 0).", "INFO")
+        if reached_limit:
+            _emit(f"{tool} stopped cleanly after reaching max_items={effective_max_items}.", "INFO")
+        else:
+            _emit(f"{tool} finished cleanly (exit code 0).", "INFO")
+
         return DownloadRunOutcome(
             tool=tool,
             staging_dir=staging_dir,
             exit_code=exit_code,
             used_cookies=used_cookies,
             log_lines=line_count,
+            profile_slug=profile_slug,
+            max_items_applied=effective_max_items,
+            reached_item_limit=reached_limit,
         )

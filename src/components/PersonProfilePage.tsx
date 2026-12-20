@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Download,
   ExternalLink,
   Film,
   Heart,
@@ -18,9 +19,14 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  DownloadSchedule,
+  DownloadSchedulePayload,
+  DownloadSourceProfile,
   MediaItem,
   MediaTypeFilter,
   Person,
+  PersonDownloadSourcesSyncResponse,
+  ScheduleRunResponse,
   SourceBucket,
   StashPersonScenesResponse,
   StashScene,
@@ -28,6 +34,7 @@ import type {
   WhisparrPerformerStatusResponse,
 } from '../types/centerfold';
 import { MasonryGrid } from './MasonryGrid';
+import { PersonDownloadSourcesSection } from './PersonDownloadSourcesSection';
 
 interface PersonProfilePageProps {
   person: Person;
@@ -43,6 +50,8 @@ interface PersonProfilePageProps {
   stashLoading: boolean;
   whisparrStatus: WhisparrPerformerStatusResponse | null;
   whisparrLoading: boolean;
+  downloadSources: DownloadSchedule[];
+  downloadProfiles: DownloadSourceProfile[];
   onBack: () => void;
   onSelectSource: (source: string) => void;
   onSelectMediaType: (mediaType: MediaTypeFilter) => void;
@@ -50,6 +59,14 @@ interface PersonProfilePageProps {
   onStashPageChange: (page: number) => void;
   onMonitorWhisparr: (person: Person) => Promise<WhisparrActionResponse>;
   onTriggerWhisparrSearch: (person: Person) => Promise<WhisparrActionResponse>;
+  onRunDownloadSource: (scheduleId: number) => Promise<ScheduleRunResponse>;
+  onUpdateDownloadSource: (
+    scheduleId: number,
+    payload: Partial<DownloadSchedulePayload>,
+  ) => Promise<DownloadSchedule>;
+  onCreateDownloadSource: (payload: DownloadSchedulePayload) => Promise<DownloadSchedule>;
+  onDeleteDownloadSource: (scheduleId: number) => Promise<void>;
+  onSyncDownloadSources: (personId: number) => Promise<PersonDownloadSourcesSyncResponse>;
   onToggleFollow: (person: Person) => Promise<void>;
   onToggleFavoritePerson: (person: Person) => Promise<void>;
   onManageIdentity: (person: Person) => void;
@@ -58,6 +75,7 @@ interface PersonProfilePageProps {
 }
 
 const STASH_TAB_KEY = '__stash_scenes__';
+const DOWNLOAD_SOURCES_TAB_KEY = '__download_sources__';
 
 function isSafeHttpUrl(raw: string | null | undefined): raw is string {
   if (!raw) return false;
@@ -90,6 +108,8 @@ export function PersonProfilePage({
   stashLoading,
   whisparrStatus,
   whisparrLoading,
+  downloadSources,
+  downloadProfiles,
   onBack,
   onSelectSource,
   onSelectMediaType,
@@ -97,6 +117,11 @@ export function PersonProfilePage({
   onStashPageChange,
   onMonitorWhisparr,
   onTriggerWhisparrSearch,
+  onRunDownloadSource,
+  onUpdateDownloadSource,
+  onCreateDownloadSource,
+  onDeleteDownloadSource,
+  onSyncDownloadSources,
   onToggleFollow,
   onToggleFavoritePerson,
   onManageIdentity,
@@ -126,6 +151,7 @@ export function PersonProfilePage({
 
   const portraitSrc = person.avatar_thumb_url || person.preview_portrait_url || null;
   const isStashTabActive = selectedSource === STASH_TAB_KEY;
+  const isDownloadSourcesTabActive = selectedSource === DOWNLOAD_SOURCES_TAB_KEY;
   const showStashTab = Boolean(stashScenes?.matched);
   const showWhisparrBar = Boolean(
     whisparrStatus && whisparrStatus.enabled && whisparrStatus.configured,
@@ -441,6 +467,22 @@ export function PersonProfilePage({
             </button>
           ))}
 
+          <button
+            type="button"
+            onClick={() => onSelectSource(DOWNLOAD_SOURCES_TAB_KEY)}
+            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+              isDownloadSourcesTabActive
+                ? 'bg-zinc-800 text-white'
+                : 'text-zinc-300 hover:bg-zinc-900 hover:text-white'
+            }`}
+          >
+            <Download className="h-3.5 w-3.5 text-rose-500" />
+            Download Sources
+            <span className="ml-0.5 font-mono tabular-nums text-zinc-400">
+              {downloadSources.length}
+            </span>
+          </button>
+
           {showStashTab && stashScenes && (
             <button
               type="button"
@@ -464,7 +506,7 @@ export function PersonProfilePage({
           )}
         </div>
 
-        {!isStashTabActive && (
+        {!isStashTabActive && !isDownloadSourcesTabActive && (
           <div className="flex items-center gap-1 self-start rounded-lg border border-zinc-800/80 bg-[#121215] p-1 sm:self-auto">
             {(
               [
@@ -488,8 +530,20 @@ export function PersonProfilePage({
         )}
       </section>
 
-      {/* Content Area: Either Local Scenes (Stash) OR Local Media Masonry Grid */}
-      {isStashTabActive && stashScenes ? (
+      {/* Content Area: Download Sources OR Local Scenes (Stash) OR Local Media Masonry Grid */}
+      {isDownloadSourcesTabActive ? (
+        <PersonDownloadSourcesSection
+          person={person}
+          schedules={downloadSources}
+          profiles={downloadProfiles}
+          onRunNow={onRunDownloadSource}
+          onUpdate={onUpdateDownloadSource}
+          onCreate={onCreateDownloadSource}
+          onDelete={onDeleteDownloadSource}
+          onSyncFromLinks={onSyncDownloadSources}
+          onManageIdentity={onManageIdentity}
+        />
+      ) : isStashTabActive && stashScenes ? (
         <div className="space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
             <div className="flex flex-wrap items-center gap-2">

@@ -2,14 +2,23 @@ import type {
   ClassifierTestRequest,
   ClassifierTestResponse,
   CookiesStatusResponse,
+  DiscoverBoard,
+  DiscoverBoardPayload,
   DiscoverCategory,
   DiscoverFeedResponse,
+  DiscoverFilterState,
   DiscoverFollowRequest,
   DiscoverFollowResponse,
   DiscoverProfilePreview,
   DiscoverSearchResponse,
   DownloadBatchPayload,
+  DownloadSchedule,
+  DownloadSchedulePayload,
+  DownloadSourceProfile,
+  DownloadSourceProfilePayload,
   HealthResponse,
+  HubTag,
+  HubTagCreatePayload,
   IntegrationsConfigResponse,
   IntegrationsConfigUpdatePayload,
   IntegrationTestRequest,
@@ -23,9 +32,11 @@ import type {
   PaginatedPeopleResponse,
   PeopleSortField,
   Person,
+  PersonDownloadSourcesSyncResponse,
   PersonProfileResponse,
   ProvidersConfigResponse,
   ProvidersConfigUpdatePayload,
+  ScheduleRunResponse,
   SortDirection,
   SourceRule,
   SourcesYamlRawResponse,
@@ -33,6 +44,9 @@ import type {
   StashPersonScenesResponse,
   SystemLayoutResponse,
   TagCount,
+  TagDetailResponse,
+  TagsSyncResponse,
+  TagSyncSource,
   WhisparrActionResponse,
   WhisparrPerformerStatusResponse,
 } from '../types/centerfold';
@@ -315,11 +329,24 @@ export const centerfoldApi = {
     category?: DiscoverCategory;
     page?: number;
     hideFollowed?: boolean;
+    boardId?: string | null;
+    filters?: Partial<DiscoverFilterState>;
   }) => {
     const query = new URLSearchParams();
     if (params?.category) query.set('category', params.category);
     if (params?.page) query.set('page', String(params.page));
     if (params?.hideFollowed) query.set('hide_followed', 'true');
+    if (params?.boardId) query.set('board_id', params.boardId);
+    const f = params?.filters;
+    if (f?.providers && f.providers.length > 0) query.set('providers', f.providers.join(','));
+    if (f?.gender && f.gender !== 'any') query.set('gender', f.gender);
+    if (f?.min_age != null) query.set('min_age', String(f.min_age));
+    if (f?.max_age != null) query.set('max_age', String(f.max_age));
+    if (f?.min_scenes != null && f.min_scenes > 0) query.set('min_scenes', String(f.min_scenes));
+    if (f?.min_upvotes != null && f.min_upvotes > 0) query.set('min_upvotes', String(f.min_upvotes));
+    if (f?.reddit_timeframe) query.set('reddit_timeframe', f.reddit_timeframe);
+    if (f?.subreddits && f.subreddits.length > 0) query.set('subreddits', f.subreddits.join(','));
+    if (f?.sort_by) query.set('sort_by', f.sort_by);
     const suffix = query.toString() ? `?${query.toString()}` : '';
     return requestJson<DiscoverFeedResponse>(`/discover${suffix}`);
   },
@@ -329,16 +356,48 @@ export const centerfoldApi = {
     providers?: string[];
     limit?: number;
     hideFollowed?: boolean;
+    filters?: Partial<DiscoverFilterState>;
   }) => {
     const query = new URLSearchParams();
     query.set('q', params.q);
-    if (params.providers && params.providers.length > 0) {
-      query.set('providers', params.providers.join(','));
+    const provs = params.providers?.length ? params.providers : params.filters?.providers;
+    if (provs && provs.length > 0) {
+      query.set('providers', provs.join(','));
     }
     if (params.limit) query.set('limit', String(params.limit));
     if (params.hideFollowed) query.set('hide_followed', 'true');
+    const f = params.filters;
+    if (f?.gender && f.gender !== 'any') query.set('gender', f.gender);
+    if (f?.min_age != null) query.set('min_age', String(f.min_age));
+    if (f?.max_age != null) query.set('max_age', String(f.max_age));
+    if (f?.min_scenes != null && f.min_scenes > 0) query.set('min_scenes', String(f.min_scenes));
+    if (f?.min_upvotes != null && f.min_upvotes > 0) query.set('min_upvotes', String(f.min_upvotes));
     return requestJson<DiscoverSearchResponse>(`/discover/search?${query.toString()}`);
   },
+
+  listDiscoverBoards: () => requestJson<DiscoverBoard[]>('/discover/boards'),
+
+  createDiscoverBoard: (payload: DiscoverBoardPayload) =>
+    requestJson<DiscoverBoard>('/discover/boards', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateDiscoverBoard: (boardId: string, payload: Partial<DiscoverBoardPayload>) =>
+    requestJson<DiscoverBoard>(`/discover/boards/${encodeURIComponent(boardId)}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteDiscoverBoard: (boardId: string) =>
+    requestJson<void>(`/discover/boards/${encodeURIComponent(boardId)}`, {
+      method: 'DELETE',
+    }),
+
+  resetDiscoverBoards: () =>
+    requestJson<DiscoverBoard[]>('/discover/boards/reset', {
+      method: 'POST',
+    }),
 
   discoverPreviewProfile: (
     providerKey: string,
@@ -413,5 +472,113 @@ export const centerfoldApi = {
     requestJson<WhisparrActionResponse>(`/people/${personId}/whisparr/search`, {
       method: 'POST',
     }),
+
+  // Per-Source Download Settings (/config/download_profiles.json)
+  listDownloadProfiles: () =>
+    requestJson<DownloadSourceProfile[]>('/config/download-profiles'),
+
+  createDownloadProfile: (payload: DownloadSourceProfilePayload) =>
+    requestJson<DownloadSourceProfile>('/config/download-profiles', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateDownloadProfile: (slug: string, payload: DownloadSourceProfilePayload) =>
+    requestJson<DownloadSourceProfile>(
+      `/config/download-profiles/${encodeURIComponent(slug)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+    ),
+
+  deleteDownloadProfile: (slug: string) =>
+    requestJson<void>(`/config/download-profiles/${encodeURIComponent(slug)}`, {
+      method: 'DELETE',
+    }),
+
+  resetDownloadProfiles: () =>
+    requestJson<DownloadSourceProfile[]>('/config/download-profiles/reset', {
+      method: 'POST',
+    }),
+
+  // Download Scheduler & Per-Person Auto-Populated Download Sources
+  listDownloadSchedules: (personId?: number) =>
+    requestJson<DownloadSchedule[]>(
+      personId != null ? `/schedules?person_id=${personId}` : '/schedules',
+    ),
+
+  listPersonDownloadSources: (personId: number) =>
+    requestJson<DownloadSchedule[]>(`/people/${personId}/download-sources`),
+
+  syncPersonDownloadSources: (personId: number) =>
+    requestJson<PersonDownloadSourcesSyncResponse>(
+      `/people/${personId}/download-sources/sync`,
+      { method: 'POST' },
+    ),
+
+  createDownloadSchedule: (payload: DownloadSchedulePayload) =>
+    requestJson<DownloadSchedule>('/schedules', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  updateDownloadSchedule: (
+    scheduleId: number,
+    payload: Partial<DownloadSchedulePayload>,
+  ) =>
+    requestJson<DownloadSchedule>(`/schedules/${scheduleId}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteDownloadSchedule: (scheduleId: number) =>
+    requestJson<void>(`/schedules/${scheduleId}`, {
+      method: 'DELETE',
+    }),
+
+  runDownloadScheduleNow: (scheduleId: number) =>
+    requestJson<ScheduleRunResponse>(`/schedules/${scheduleId}/run`, {
+      method: 'POST',
+    }),
+
+  // Unified Multi-Source Tags Hub
+  listHubTags: (params?: {
+    source?: string;
+    q?: string;
+    sortBy?: 'count' | 'name' | 'stash_scenes';
+    limit?: number;
+  }) => {
+    const query = new URLSearchParams();
+    if (params?.source && params.source !== 'all') query.set('source', params.source);
+    if (params?.q) query.set('q', params.q);
+    if (params?.sortBy) query.set('sort_by', params.sortBy);
+    if (params?.limit) query.set('limit', String(params.limit));
+    const suffix = query.toString() ? `?${query.toString()}` : '';
+    return requestJson<HubTag[]>(`/tags/hub${suffix}`);
+  },
+
+  createHubTag: (payload: HubTagCreatePayload) =>
+    requestJson<HubTag>('/tags', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  deleteHubTag: (tagId: number) =>
+    requestJson<void>(`/tags/${tagId}`, {
+      method: 'DELETE',
+    }),
+
+  syncHubTags: (sources: TagSyncSource[] = ['all']) =>
+    requestJson<TagsSyncResponse>('/tags/sync', {
+      method: 'POST',
+      body: JSON.stringify({ sources }),
+    }),
+
+  getHubTagDetail: (tagSlug: string, limit = 48) =>
+    requestJson<TagDetailResponse>(
+      `/tags/${encodeURIComponent(tagSlug)}/detail?limit=${limit}`,
+    ),
 };
+
 

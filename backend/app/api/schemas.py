@@ -296,6 +296,10 @@ class DiscoverCardOut(BaseModel):
     score: int | None = None
     resolved_provider: str | None = None
     resolved_external_id: str | None = None
+    gender: str | None = None
+    birthdate: str | None = None
+    age: int | None = None
+    scene_count: int | None = None
     in_library: bool = False
     is_followed: bool = False
     local_person_id: int | None = None
@@ -358,6 +362,7 @@ class DiscoverFollowOut(BaseModel):
     folder_path: str
     avatar_imported: bool
     queued_jobs: list[JobOut] = Field(default_factory=list)
+    auto_created_schedules: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class TMDBConfigPatch(BaseModel):
@@ -400,6 +405,55 @@ class ProvidersConfigOut(BaseModel):
     stashdb: dict[str, Any]
     reddit: dict[str, Any]
     babepedia: dict[str, Any]
+
+
+class DiscoverBoardCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=64)
+    description: str = Field(default="", max_length=240)
+    providers: list[Literal["tmdb", "babepedia", "stashdb", "reddit"]] = Field(default_factory=list)
+    gender: Literal["any", "female", "male", "non_binary"] = "any"
+    min_age: int | None = Field(default=None, ge=18, le=99)
+    max_age: int | None = Field(default=None, ge=18, le=99)
+    min_scenes: int | None = Field(default=None, ge=0, le=10000)
+    min_upvotes: int | None = Field(default=None, ge=0, le=1000000)
+    reddit_timeframe: Literal["day", "week", "month", "year"] | None = None
+    subreddits: list[str] = Field(default_factory=list)
+    sort_by: Literal["trending", "newest", "scene_count", "upvotes"] | None = None
+    hide_followed: bool = False
+
+
+class DiscoverBoardUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=64)
+    description: str | None = Field(default=None, max_length=240)
+    providers: list[Literal["tmdb", "babepedia", "stashdb", "reddit"]] | None = None
+    gender: Literal["any", "female", "male", "non_binary"] | None = None
+    min_age: int | None = Field(default=None, ge=18, le=99)
+    max_age: int | None = Field(default=None, ge=18, le=99)
+    min_scenes: int | None = Field(default=None, ge=0, le=10000)
+    min_upvotes: int | None = Field(default=None, ge=0, le=1000000)
+    reddit_timeframe: Literal["day", "week", "month", "year"] | None = None
+    subreddits: list[str] | None = None
+    sort_by: Literal["trending", "newest", "scene_count", "upvotes"] | None = None
+    hide_followed: bool | None = None
+
+
+class DiscoverBoardOut(BaseModel):
+    id: str
+    name: str
+    description: str = ""
+    providers: list[str] = Field(default_factory=list)
+    gender: Literal["any", "female", "male", "non_binary"] = "any"
+    min_age: int | None = None
+    max_age: int | None = None
+    min_scenes: int | None = None
+    min_upvotes: int | None = None
+    reddit_timeframe: Literal["day", "week", "month", "year"] | None = None
+    subreddits: list[str] = Field(default_factory=list)
+    sort_by: Literal["trending", "newest", "scene_count", "upvotes"] | None = None
+    hide_followed: bool = False
+    is_preset: bool = False
+    created_at: str
+    updated_at: str
 
 
 # ---------------------------------------------------------------------------
@@ -509,4 +563,151 @@ class WhisparrActionOut(BaseModel):
     message: str
     command_id: int | None = None
     status: WhisparrPerformerStatusOut
+
+
+# ---------------------------------------------------------------------------
+# Per-Source Download Settings, Download Scheduler & Multi-Source Tags Hub
+# ---------------------------------------------------------------------------
+
+
+class DownloadSourceProfilePayload(BaseModel):
+    slug: str | None = Field(default=None, max_length=48)
+    display_name: str = Field(min_length=1, max_length=64)
+    domains: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    preferred_tool: Literal["auto", "gallery-dl", "yt-dlp"] = "auto"
+    max_items: int | None = Field(default=None, ge=1, le=10000)
+    sleep_request_sec: float = Field(default=1.0, ge=0.0, le=30.0)
+    media_filter: Literal["all", "images", "videos"] = "all"
+    use_archive: bool = True
+    max_filesize_mb: int | None = Field(default=None, ge=1, le=50000)
+    notes: str = Field(default="", max_length=280)
+
+
+class DownloadSourceProfileOut(BaseModel):
+    slug: str
+    display_name: str
+    domains: list[str] = Field(default_factory=list)
+    enabled: bool = True
+    preferred_tool: Literal["auto", "gallery-dl", "yt-dlp"] = "auto"
+    max_items: int | None = None
+    sleep_request_sec: float = 1.0
+    media_filter: Literal["all", "images", "videos"] = "all"
+    use_archive: bool = True
+    max_filesize_mb: int | None = None
+    notes: str = ""
+    is_builtin: bool = False
+    updated_at: str
+
+
+class DownloadScheduleCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    scope_type: Literal["person", "source", "url"]
+    person_id: int | None = Field(default=None, ge=1)
+    source_slug: str | None = Field(default=None, max_length=48)
+    urls: list[str] = Field(default_factory=list, max_length=25)
+    tool: Literal["auto", "gallery-dl", "yt-dlp"] = "auto"
+    interval_minutes: int = Field(default=1440, ge=15, le=43200)
+    max_items_override: int | None = Field(default=None, ge=1, le=10000)
+    enabled: bool = True
+
+
+class DownloadScheduleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    scope_type: Literal["person", "source", "url"] | None = None
+    person_id: int | None = Field(default=None, ge=1)
+    source_slug: str | None = Field(default=None, max_length=48)
+    urls: list[str] | None = Field(default=None, max_length=25)
+    tool: Literal["auto", "gallery-dl", "yt-dlp"] | None = None
+    interval_minutes: int | None = Field(default=None, ge=15, le=43200)
+    max_items_override: int | None = Field(default=None, ge=1, le=10000)
+    enabled: bool | None = None
+
+
+class DownloadScheduleOut(BaseModel):
+    id: int
+    name: str
+    scope_type: Literal["person", "source", "url"]
+    person_id: int | None = None
+    person_name: str | None = None
+    source_slug: str | None = None
+    urls: list[str] = Field(default_factory=list)
+    tool: Literal["auto", "gallery-dl", "yt-dlp"] = "auto"
+    interval_minutes: int
+    max_items_override: int | None = None
+    enabled: bool
+    last_run_at: str | None = None
+    next_run_at: str | None = None
+    last_status: str | None = None
+    last_job_ids: list[str] = Field(default_factory=list)
+    last_error: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class ScheduleRunOut(BaseModel):
+    schedule: DownloadScheduleOut
+    queued_jobs: list[JobOut] = Field(default_factory=list)
+    message: str
+
+
+class PersonDownloadSourcesSyncOut(BaseModel):
+    person_id: int
+    created_count: int = 0
+    created_schedules: list[DownloadScheduleOut] = Field(default_factory=list)
+    schedules: list[DownloadScheduleOut] = Field(default_factory=list)
+
+
+class HubTagCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=64)
+    description: str = Field(default="", max_length=500)
+    category: str | None = Field(default=None, max_length=64)
+    aliases: list[str] = Field(default_factory=list, max_length=24)
+
+
+class HubTagOut(BaseModel):
+    id: int
+    name: str
+    slug: str
+    source: str = "local"
+    external_id: str | None = None
+    description: str = ""
+    aliases: list[str] = Field(default_factory=list)
+    category: str | None = None
+    local_media_count: int = 0
+    local_people_count: int = 0
+    external_scene_count: int = 0
+    external_performer_count: int = 0
+    created_at: str | None = None
+    updated_at: str | None = None
+
+
+class TagDetailOut(BaseModel):
+    tag: HubTagOut
+    people: list[PersonOut] = Field(default_factory=list)
+    media: list[MediaItemOut] = Field(default_factory=list)
+    media_total: int = 0
+
+
+class TagsSyncRequest(BaseModel):
+    sources: list[Literal["all", "stash", "sidecar", "stashdb"]] = Field(
+        default_factory=lambda: ["all"]
+    )
+
+
+class TagSyncSourceResultOut(BaseModel):
+    source: str
+    ok: bool
+    imported: int = 0
+    updated: int = 0
+    links_added: int = 0
+    message: str
+
+
+class TagsSyncOut(BaseModel):
+    total_imported: int = 0
+    total_updated: int = 0
+    total_links_added: int = 0
+    results: list[TagSyncSourceResultOut] = Field(default_factory=list)
+
 

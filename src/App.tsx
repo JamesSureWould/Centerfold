@@ -6,6 +6,7 @@ import {
   LayoutGrid,
   Menu,
   Settings,
+  Tag,
   Users,
   X,
 } from 'lucide-react';
@@ -15,6 +16,7 @@ import { ArchitectureView } from './components/ArchitectureView';
 import { ClassifierView } from './components/ClassifierView';
 import { CookiesSettingsView } from './components/CookiesSettingsView';
 import { DiscoverView } from './components/DiscoverView';
+import { DownloadProfilesView } from './components/DownloadProfilesView';
 import { DownloadsView } from './components/DownloadsView';
 import { FeedView, type FeedScope } from './components/FeedView';
 import { IntegrationsSettingsView } from './components/IntegrationsSettingsView';
@@ -25,6 +27,7 @@ import { ProvidersSettingsView } from './components/ProvidersSettingsView';
 import { ScannerView } from './components/ScannerView';
 import { SourcesYamlEditorView } from './components/SourcesYamlEditorView';
 import { SubjectDrawer } from './components/SubjectDrawer';
+import { TagsView } from './components/TagsView';
 import { centerfoldApi } from './lib/api';
 import {
   buildFallbackLayout,
@@ -33,25 +36,39 @@ import {
   buildPreviewWhisparrStatus,
   DEFAULT_SOURCE_RULES,
   DEFAULT_SOURCES_YAML_TEXT,
+  detectPreviewDownloadSourcesForPerson,
   FALLBACK_HEALTH,
+  INITIAL_PREVIEW_DISCOVER_BOARDS,
   INITIAL_PREVIEW_DISCOVER_CARDS,
   INITIAL_PREVIEW_DOWNLOAD_JOBS,
+  INITIAL_PREVIEW_DOWNLOAD_PROFILES,
+  INITIAL_PREVIEW_HUB_TAGS,
   INITIAL_PREVIEW_INTEGRATIONS_CONFIG,
   INITIAL_PREVIEW_MEDIA,
   INITIAL_PREVIEW_PEOPLE,
   INITIAL_PREVIEW_PROVIDERS_CONFIG,
+  INITIAL_PREVIEW_SCHEDULES,
   runLocalStage1Classifier,
 } from './lib/sampleData';
 import type {
   ClassifierTestRequest,
   ClassifierTestResponse,
   CookiesStatusResponse,
+  DiscoverBoard,
+  DiscoverBoardPayload,
   DiscoverCard,
   DiscoverCategory,
+  DiscoverFilterState,
   DiscoverFollowResponse,
   DiscoverProfilePreview,
   DownloadBatchPayload,
+  DownloadSchedule,
+  DownloadSchedulePayload,
+  DownloadSourceProfile,
+  DownloadSourceProfilePayload,
   HealthResponse,
+  HubTag,
+  HubTagCreatePayload,
   IntegrationsConfigResponse,
   IntegrationsConfigUpdatePayload,
   IntegrationTestRequest,
@@ -62,9 +79,11 @@ import type {
   MediaTypeFilter,
   PeopleSortField,
   Person,
+  PersonDownloadSourcesSyncResponse,
   ProviderMeta,
   ProvidersConfigResponse,
   ProvidersConfigUpdatePayload,
+  ScheduleRunResponse,
   SortDirection,
   SourceBucket,
   SourceRule,
@@ -72,14 +91,18 @@ import type {
   StashPersonScenesResponse,
   SystemLayoutResponse,
   TagCount,
+  TagDetailResponse,
+  TagsSyncResponse,
+  TagSyncSource,
   WhisparrActionResponse,
   WhisparrPerformerStatusResponse,
 } from './types/centerfold';
 
-type PrimarySection = 'feed' | 'people' | 'discover' | 'downloads' | 'unsorted' | 'settings';
+type PrimarySection = 'feed' | 'people' | 'tags' | 'discover' | 'downloads' | 'unsorted' | 'settings';
 type SettingsSubTab =
   | 'providers'
   | 'integrations'
+  | 'download_profiles'
   | 'scanner'
   | 'classifier'
   | 'sources_yaml'
@@ -96,6 +119,32 @@ function seededShuffle<T>(arr: T[], seed: number): T[] {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
+}
+
+const EMPTY_DISCOVER_FILTERS: DiscoverFilterState = {
+  providers: [],
+  gender: 'any',
+  min_age: null,
+  max_age: null,
+  min_scenes: null,
+  min_upvotes: null,
+  reddit_timeframe: null,
+  subreddits: [],
+  sort_by: null,
+};
+
+function boardToFilterState(board: DiscoverBoard): DiscoverFilterState {
+  return {
+    providers: [...board.providers],
+    gender: board.gender,
+    min_age: board.min_age,
+    max_age: board.max_age,
+    min_scenes: board.min_scenes,
+    min_upvotes: board.min_upvotes,
+    reddit_timeframe: board.reddit_timeframe,
+    subreddits: [...board.subreddits],
+    sort_by: board.sort_by,
+  };
 }
 
 export default function App() {
@@ -195,6 +244,12 @@ export default function App() {
   const [discoverSearchQuery, setDiscoverSearchQuery] = useState('');
   const [discoverLoading, setDiscoverLoading] = useState(false);
   const [discoverWarnings, setDiscoverWarnings] = useState<string[]>([]);
+  const [discoverBoards, setDiscoverBoards] = useState<DiscoverBoard[]>(
+    INITIAL_PREVIEW_DISCOVER_BOARDS,
+  );
+  const [activeDiscoverBoardId, setActiveDiscoverBoardId] = useState<string | null>(null);
+  const [discoverFilters, setDiscoverFilters] =
+    useState<DiscoverFilterState>(EMPTY_DISCOVER_FILTERS);
   const [discoverProviders, setDiscoverProviders] = useState<ProviderMeta[]>([
     {
       provider_key: 'tmdb',
@@ -244,6 +299,16 @@ export default function App() {
     Record<number, 'monitored' | 'unmonitored'>
   >({});
 
+  // Per-Source Download Settings, Download Scheduler & Multi-Source Tags Hub state
+  const [downloadProfiles, setDownloadProfiles] = useState<DownloadSourceProfile[]>(
+    INITIAL_PREVIEW_DOWNLOAD_PROFILES,
+  );
+  const [downloadSchedules, setDownloadSchedules] = useState<DownloadSchedule[]>(
+    INITIAL_PREVIEW_SCHEDULES,
+  );
+  const [hubTags, setHubTags] = useState<HubTag[]>(INITIAL_PREVIEW_HUB_TAGS);
+  const [hubTagsLoading, setHubTagsLoading] = useState(false);
+
   // Modals, Drawers & Lightbox
   const [identityDrawerPersonId, setIdentityDrawerPersonId] = useState<number | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
@@ -255,19 +320,37 @@ export default function App() {
   // ---------------------------------------------------------------------------
   const probeSystem = useCallback(async () => {
     try {
-      const [h, lay, sourcesRaw, scanJobs, dlJobs, peopleOpts, tagList, cookiesInfo, provCfg, intCfg] =
-        await Promise.all([
-          centerfoldApi.health(),
-          centerfoldApi.layout(),
-          centerfoldApi.getSourcesYamlRaw(),
-          centerfoldApi.listJobs({ limit: 15, jobType: 'scan' }),
-          centerfoldApi.listJobs({ limit: 50, jobType: 'download' }),
-          centerfoldApi.listPeople({ page: 1, pageSize: 200, sortBy: 'name', sortDir: 'asc' }),
-          centerfoldApi.listTags(),
-          centerfoldApi.getCookiesStatus(),
-          centerfoldApi.getProvidersConfig(),
-          centerfoldApi.getIntegrationsConfig(),
-        ]);
+      const [
+        h,
+        lay,
+        sourcesRaw,
+        scanJobs,
+        dlJobs,
+        peopleOpts,
+        tagList,
+        cookiesInfo,
+        provCfg,
+        intCfg,
+        boardsList,
+        profilesList,
+        schedulesList,
+        hubTagList,
+      ] = await Promise.all([
+        centerfoldApi.health(),
+        centerfoldApi.layout(),
+        centerfoldApi.getSourcesYamlRaw(),
+        centerfoldApi.listJobs({ limit: 15, jobType: 'scan' }),
+        centerfoldApi.listJobs({ limit: 50, jobType: 'download' }),
+        centerfoldApi.listPeople({ page: 1, pageSize: 200, sortBy: 'name', sortDir: 'asc' }),
+        centerfoldApi.listTags(),
+        centerfoldApi.getCookiesStatus(),
+        centerfoldApi.getProvidersConfig(),
+        centerfoldApi.getIntegrationsConfig(),
+        centerfoldApi.listDiscoverBoards().catch(() => INITIAL_PREVIEW_DISCOVER_BOARDS),
+        centerfoldApi.listDownloadProfiles().catch(() => INITIAL_PREVIEW_DOWNLOAD_PROFILES),
+        centerfoldApi.listDownloadSchedules().catch(() => []),
+        centerfoldApi.listHubTags({ limit: 250 }).catch(() => []),
+      ]);
       setHealth(h);
       setLayout(lay);
       setRules(sourcesRaw.rules);
@@ -280,6 +363,10 @@ export default function App() {
       setCookiesStatus(cookiesInfo);
       setProvidersConfig(provCfg);
       setIntegrationsConfig(intCfg);
+      setDiscoverBoards(boardsList);
+      setDownloadProfiles(profilesList);
+      setDownloadSchedules(schedulesList);
+      setHubTags(hubTagList);
       setBackendConnected(true);
     } catch {
       setBackendConnected(false);
@@ -465,7 +552,10 @@ export default function App() {
       return;
     }
     const effectiveSource =
-      profileSourceFilter === '__stash_scenes__' ? 'All' : profileSourceFilter;
+      profileSourceFilter === '__stash_scenes__' ||
+      profileSourceFilter === '__download_sources__'
+        ? 'All'
+        : profileSourceFilter;
 
     setProfileLoading(true);
     if (backendConnected) {
@@ -902,7 +992,12 @@ export default function App() {
   }) => {
     if (backendConnected) {
       const created = await centerfoldApi.createPerson(payload);
-      await Promise.all([probeSystem(), loadPeople()]);
+      const [, , nextSchedules] = await Promise.all([
+        probeSystem(),
+        loadPeople(),
+        centerfoldApi.listDownloadSchedules().catch(() => null),
+      ]);
+      if (nextSchedules) setDownloadSchedules(nextSchedules);
       openPersonProfile(created.id);
       return;
     }
@@ -940,6 +1035,14 @@ export default function App() {
       updated_at: now,
     };
     setLocalPeople((prev) => [...prev, created]);
+    const autoSources = detectPreviewDownloadSourcesForPerson(
+      created,
+      downloadSchedules,
+      downloadProfiles,
+    );
+    if (autoSources.length > 0) {
+      setDownloadSchedules((prev) => [...autoSources, ...prev]);
+    }
     openPersonProfile(created.id);
   };
 
@@ -995,6 +1098,8 @@ export default function App() {
     if (backendConnected) {
       const updated = await centerfoldApi.addExternalId(personId, payload);
       syncUpdatedPerson(updated);
+      const nextSchedules = await centerfoldApi.listDownloadSchedules().catch(() => null);
+      if (nextSchedules) setDownloadSchedules(nextSchedules);
       return;
     }
     const duplicate = localPeople.some((p) =>
@@ -1010,7 +1115,7 @@ export default function App() {
     const existing = localPeople.find((p) => p.id === personId);
     if (!existing) return;
     const now = new Date().toISOString();
-    syncUpdatedPerson({
+    const updatedPerson: Person = {
       ...existing,
       external_ids: [
         ...existing.external_ids,
@@ -1024,7 +1129,16 @@ export default function App() {
           updated_at: now,
         },
       ],
-    });
+    };
+    syncUpdatedPerson(updatedPerson);
+    const autoSources = detectPreviewDownloadSourcesForPerson(
+      updatedPerson,
+      downloadSchedules,
+      downloadProfiles,
+    );
+    if (autoSources.length > 0) {
+      setDownloadSchedules((prev) => [...autoSources, ...prev]);
+    }
   };
 
   const handleDeleteExternalId = async (personId: number, externalIdRowId: number) => {
@@ -1360,10 +1474,15 @@ export default function App() {
   };
 
   // ---------------------------------------------------------------------------
-  // Phase 4: Discover Feed, Multi-Provider Search, Follow & Provider Config
+  // Phase 4: Discover Feed, Boards, Filters, Search, Follow & Provider Config
   // ---------------------------------------------------------------------------
   const loadDiscover = useCallback(async () => {
     setDiscoverLoading(true);
+    const activeBoard = activeDiscoverBoardId
+      ? discoverBoards.find((b) => b.id === activeDiscoverBoardId) ?? null
+      : null;
+    const effectiveFilters = activeBoard ? boardToFilterState(activeBoard) : discoverFilters;
+
     if (backendConnected) {
       try {
         if (discoverSearchQuery.trim()) {
@@ -1371,6 +1490,7 @@ export default function App() {
             q: discoverSearchQuery.trim(),
             limit: 16,
             hideFollowed: discoverHideFollowed,
+            filters: effectiveFilters,
           });
           setDiscoverCards(res.items);
           setDiscoverWarnings(res.warnings);
@@ -1380,6 +1500,8 @@ export default function App() {
             category: discoverCategory,
             page: discoverPage,
             hideFollowed: discoverHideFollowed,
+            boardId: activeBoard ? activeBoard.id : null,
+            filters: activeBoard ? undefined : discoverFilters,
           });
           setDiscoverCards(res.items);
           setDiscoverWarnings(res.warnings);
@@ -1395,7 +1517,7 @@ export default function App() {
       return;
     }
 
-    // Standalone preview mode: sync cards against localPeople & providersConfig
+    // Standalone preview mode: sync cards against localPeople, providersConfig & active board/filters
     const provMeta: ProviderMeta[] = [
       {
         provider_key: 'tmdb',
@@ -1434,6 +1556,10 @@ export default function App() {
     setDiscoverWarnings([]);
 
     const q = discoverSearchQuery.trim().toLowerCase();
+    const effectiveHideFollowed =
+      discoverHideFollowed || Boolean(activeBoard?.hide_followed);
+    const subSet = new Set(effectiveFilters.subreddits.map((s) => s.toLowerCase()));
+
     const annotated = INITIAL_PREVIEW_DISCOVER_CARDS.map((card) => {
       const matched = localPeople.find(
         (p) =>
@@ -1449,14 +1575,44 @@ export default function App() {
     }).filter((card) => {
       const pMeta = provMeta.find((pm) => pm.provider_key === card.provider);
       if (pMeta && (!pMeta.enabled || !pMeta.configured)) return false;
-      if (discoverHideFollowed && card.is_followed) return false;
+      if (effectiveHideFollowed && card.is_followed) return false;
+      if (effectiveFilters.providers.length > 0) {
+        if (!effectiveFilters.providers.includes(card.provider as 'tmdb' | 'babepedia' | 'stashdb' | 'reddit')) {
+          return false;
+        }
+      } else if (!q && discoverCategory !== 'all' && card.category !== discoverCategory) {
+        return false;
+      }
+      if (effectiveFilters.gender !== 'any') {
+        if (!card.gender || card.gender !== effectiveFilters.gender) return false;
+      }
+      if (effectiveFilters.min_age != null) {
+        if (card.age == null || card.age < effectiveFilters.min_age) return false;
+      }
+      if (effectiveFilters.max_age != null) {
+        if (card.age == null || card.age > effectiveFilters.max_age) return false;
+      }
+      if (effectiveFilters.min_scenes != null && card.provider === 'stashdb') {
+        if (card.scene_count == null || card.scene_count < effectiveFilters.min_scenes) return false;
+      }
+      if (effectiveFilters.min_upvotes != null && card.provider === 'reddit') {
+        if (card.score == null || card.score < effectiveFilters.min_upvotes) return false;
+      }
+      if (subSet.size > 0 && card.provider === 'reddit') {
+        if (!card.subreddit || !subSet.has(card.subreddit.toLowerCase())) return false;
+      }
       if (q) {
         const hay = `${card.display_name} ${card.aliases.join(' ')} ${card.summary ?? ''} ${card.post_title ?? ''}`.toLowerCase();
         return hay.includes(q);
       }
-      if (discoverCategory !== 'all' && card.category !== discoverCategory) return false;
       return true;
     });
+
+    if (effectiveFilters.sort_by === 'scene_count') {
+      annotated.sort((a, b) => (b.scene_count ?? -1) - (a.scene_count ?? -1));
+    } else if (effectiveFilters.sort_by === 'upvotes') {
+      annotated.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
+    }
 
     setDiscoverCards(annotated);
     setDiscoverLoading(false);
@@ -1466,6 +1622,9 @@ export default function App() {
     discoverPage,
     discoverHideFollowed,
     discoverSearchQuery,
+    activeDiscoverBoardId,
+    discoverBoards,
+    discoverFilters,
     localPeople,
     providersConfig,
   ]);
@@ -1475,6 +1634,145 @@ export default function App() {
       void loadDiscover();
     }
   }, [section, loadDiscover]);
+
+  const handleSelectDiscoverBoard = (board: DiscoverBoard | null) => {
+    if (!board) {
+      setActiveDiscoverBoardId(null);
+      setDiscoverFilters(EMPTY_DISCOVER_FILTERS);
+      setDiscoverPage(1);
+      return;
+    }
+    setActiveDiscoverBoardId(board.id);
+    setDiscoverFilters(boardToFilterState(board));
+    setDiscoverHideFollowed(Boolean(board.hide_followed));
+    setDiscoverPage(1);
+  };
+
+  const handleDiscoverFiltersChange = (next: DiscoverFilterState) => {
+    setActiveDiscoverBoardId(null);
+    setDiscoverFilters(next);
+    setDiscoverPage(1);
+  };
+
+  const handleClearDiscoverFilters = () => {
+    setActiveDiscoverBoardId(null);
+    setDiscoverFilters(EMPTY_DISCOVER_FILTERS);
+    setDiscoverPage(1);
+  };
+
+  const handleCreateDiscoverBoard = async (payload: DiscoverBoardPayload) => {
+    if (backendConnected) {
+      const created = await centerfoldApi.createDiscoverBoard(payload);
+      setDiscoverBoards((prev) => [...prev, created]);
+      setActiveDiscoverBoardId(created.id);
+      setDiscoverFilters(boardToFilterState(created));
+      setDiscoverHideFollowed(Boolean(created.hide_followed));
+      setDiscoverPage(1);
+      return;
+    }
+    const now = new Date().toISOString();
+    const slug =
+      payload.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || `board-${Date.now().toString(36)}`;
+    const uniqueId = discoverBoards.some((b) => b.id === slug)
+      ? `${slug}-${Date.now().toString(36).slice(-4)}`
+      : slug;
+    const created: DiscoverBoard = {
+      id: uniqueId,
+      name: payload.name,
+      description: payload.description ?? '',
+      providers: payload.providers ?? [],
+      gender: payload.gender ?? 'any',
+      min_age: payload.min_age ?? null,
+      max_age: payload.max_age ?? null,
+      min_scenes: payload.min_scenes ?? null,
+      min_upvotes: payload.min_upvotes ?? null,
+      reddit_timeframe: payload.reddit_timeframe ?? null,
+      subreddits: payload.subreddits ?? [],
+      sort_by: payload.sort_by ?? null,
+      hide_followed: Boolean(payload.hide_followed),
+      is_preset: false,
+      created_at: now,
+      updated_at: now,
+    };
+    setDiscoverBoards((prev) => [...prev, created]);
+    setActiveDiscoverBoardId(created.id);
+    setDiscoverFilters(boardToFilterState(created));
+    setDiscoverHideFollowed(Boolean(created.hide_followed));
+    setDiscoverPage(1);
+  };
+
+  const handleUpdateDiscoverBoard = async (
+    boardId: string,
+    payload: DiscoverBoardPayload,
+  ) => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.updateDiscoverBoard(boardId, payload);
+      setDiscoverBoards((prev) => prev.map((b) => (b.id === boardId ? updated : b)));
+      if (activeDiscoverBoardId === boardId) {
+        setDiscoverFilters(boardToFilterState(updated));
+        setDiscoverHideFollowed(Boolean(updated.hide_followed));
+        setDiscoverPage(1);
+      }
+      return;
+    }
+    const now = new Date().toISOString();
+    let updatedBoard: DiscoverBoard | null = null;
+    setDiscoverBoards((prev) =>
+      prev.map((b) => {
+        if (b.id !== boardId) return b;
+        updatedBoard = {
+          ...b,
+          name: payload.name,
+          description: payload.description ?? b.description,
+          providers: payload.providers ?? b.providers,
+          gender: payload.gender ?? b.gender,
+          min_age: payload.min_age ?? null,
+          max_age: payload.max_age ?? null,
+          min_scenes: payload.min_scenes ?? null,
+          min_upvotes: payload.min_upvotes ?? null,
+          reddit_timeframe: payload.reddit_timeframe ?? null,
+          subreddits: payload.subreddits ?? [],
+          sort_by: payload.sort_by ?? null,
+          hide_followed: Boolean(payload.hide_followed),
+          updated_at: now,
+        };
+        return updatedBoard;
+      }),
+    );
+    if (updatedBoard && activeDiscoverBoardId === boardId) {
+      setDiscoverFilters(boardToFilterState(updatedBoard));
+      setDiscoverHideFollowed(Boolean((updatedBoard as DiscoverBoard).hide_followed));
+      setDiscoverPage(1);
+    }
+  };
+
+  const handleDeleteDiscoverBoard = async (boardId: string) => {
+    if (backendConnected) {
+      await centerfoldApi.deleteDiscoverBoard(boardId);
+    }
+    setDiscoverBoards((prev) => prev.filter((b) => b.id !== boardId));
+    if (activeDiscoverBoardId === boardId) {
+      setActiveDiscoverBoardId(null);
+      setDiscoverFilters(EMPTY_DISCOVER_FILTERS);
+      setDiscoverPage(1);
+    }
+  };
+
+  const handleResetDiscoverBoards = async () => {
+    if (backendConnected) {
+      const restored = await centerfoldApi.resetDiscoverBoards();
+      setDiscoverBoards(restored);
+      setActiveDiscoverBoardId(null);
+      setDiscoverFilters(EMPTY_DISCOVER_FILTERS);
+      return;
+    }
+    setDiscoverBoards(INITIAL_PREVIEW_DISCOVER_BOARDS);
+    setActiveDiscoverBoardId(null);
+    setDiscoverFilters(EMPTY_DISCOVER_FILTERS);
+  };
 
   const handlePreviewDiscoverProfile = async (
     card: DiscoverCard,
@@ -1505,7 +1803,13 @@ export default function App() {
         resolved_external_id: card.resolved_external_id,
         queue_initial_downloads: queueInitialDownloads,
       });
-      await Promise.all([probeSystem(), loadPeople(), loadDiscover()]);
+      const [, , , nextSchedules] = await Promise.all([
+        probeSystem(),
+        loadPeople(),
+        loadDiscover(),
+        centerfoldApi.listDownloadSchedules().catch(() => null),
+      ]);
+      if (nextSchedules) setDownloadSchedules(nextSchedules);
       return res;
     }
 
@@ -1598,6 +1902,16 @@ export default function App() {
       setDownloadJobs((prev) => [...queuedJobs, ...prev]);
     }
 
+    const autoSources = detectPreviewDownloadSourcesForPerson(
+      resultPerson,
+      downloadSchedules,
+      downloadProfiles,
+      card.source_urls,
+    );
+    if (autoSources.length > 0) {
+      setDownloadSchedules((prev) => [...autoSources, ...prev]);
+    }
+
     return {
       person: resultPerson,
       created,
@@ -1605,6 +1919,7 @@ export default function App() {
       folder_path: `/data/People/${resultPerson.display_name}`,
       avatar_imported: Boolean(card.thumbnail_url),
       queued_jobs: queuedJobs,
+      auto_created_schedules: autoSources,
     };
   };
 
@@ -1826,6 +2141,456 @@ export default function App() {
   };
 
   // ---------------------------------------------------------------------------
+  // Per-Source Download Settings Actions
+  // ---------------------------------------------------------------------------
+  const handleCreateDownloadProfile = async (
+    payload: DownloadSourceProfilePayload,
+  ): Promise<DownloadSourceProfile> => {
+    if (backendConnected) {
+      const created = await centerfoldApi.createDownloadProfile(payload);
+      setDownloadProfiles((prev) => [...prev.filter((p) => p.slug !== created.slug), created]);
+      return created;
+    }
+    const slug =
+      (payload.slug || payload.display_name)
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]+/g, '-')
+        .replace(/^-|-$/g, '') || `source-${Date.now().toString(36)}`;
+    const created: DownloadSourceProfile = {
+      slug,
+      display_name: payload.display_name,
+      domains: payload.domains,
+      enabled: payload.enabled,
+      preferred_tool: payload.preferred_tool,
+      max_items: payload.max_items,
+      sleep_request_sec: payload.sleep_request_sec,
+      media_filter: payload.media_filter,
+      use_archive: payload.use_archive,
+      max_filesize_mb: payload.max_filesize_mb,
+      notes: payload.notes,
+      is_builtin: false,
+      updated_at: new Date().toISOString(),
+    };
+    setDownloadProfiles((prev) => [...prev.filter((p) => p.slug !== slug), created]);
+    return created;
+  };
+
+  const handleUpdateDownloadProfile = async (
+    slug: string,
+    payload: DownloadSourceProfilePayload,
+  ): Promise<DownloadSourceProfile> => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.updateDownloadProfile(slug, payload);
+      setDownloadProfiles((prev) => prev.map((p) => (p.slug === slug ? updated : p)));
+      return updated;
+    }
+    let updatedProfile: DownloadSourceProfile | null = null;
+    const now = new Date().toISOString();
+    setDownloadProfiles((prev) =>
+      prev.map((p) => {
+        if (p.slug !== slug) return p;
+        updatedProfile = {
+          ...p,
+          display_name: payload.display_name,
+          domains: slug === 'default' ? [] : payload.domains,
+          enabled: slug === 'default' ? true : payload.enabled,
+          preferred_tool: payload.preferred_tool,
+          max_items: payload.max_items,
+          sleep_request_sec: payload.sleep_request_sec,
+          media_filter: payload.media_filter,
+          use_archive: payload.use_archive,
+          max_filesize_mb: payload.max_filesize_mb,
+          notes: payload.notes,
+          updated_at: now,
+        };
+        return updatedProfile;
+      }),
+    );
+    return (
+      updatedProfile ?? {
+        slug,
+        display_name: payload.display_name,
+        domains: payload.domains,
+        enabled: payload.enabled,
+        preferred_tool: payload.preferred_tool,
+        max_items: payload.max_items,
+        sleep_request_sec: payload.sleep_request_sec,
+        media_filter: payload.media_filter,
+        use_archive: payload.use_archive,
+        max_filesize_mb: payload.max_filesize_mb,
+        notes: payload.notes,
+        is_builtin: false,
+        updated_at: now,
+      }
+    );
+  };
+
+  const handleDeleteDownloadProfile = async (slug: string) => {
+    if (backendConnected) {
+      await centerfoldApi.deleteDownloadProfile(slug);
+    }
+    setDownloadProfiles((prev) => prev.filter((p) => p.slug !== slug));
+  };
+
+  const handleResetDownloadProfiles = async () => {
+    if (backendConnected) {
+      const restored = await centerfoldApi.resetDownloadProfiles();
+      setDownloadProfiles(restored);
+      return;
+    }
+    setDownloadProfiles(INITIAL_PREVIEW_DOWNLOAD_PROFILES);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Download Scheduler Actions
+  // ---------------------------------------------------------------------------
+  const handleCreateSchedule = async (
+    payload: DownloadSchedulePayload,
+  ): Promise<DownloadSchedule> => {
+    if (backendConnected) {
+      const created = await centerfoldApi.createDownloadSchedule(payload);
+      setDownloadSchedules((prev) => [created, ...prev]);
+      return created;
+    }
+    const now = new Date();
+    const nextRun = new Date(now.getTime() + payload.interval_minutes * 60_000).toISOString();
+    const person = payload.person_id
+      ? localPeople.find((p) => p.id === payload.person_id)
+      : null;
+    const nextId = downloadSchedules.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+    const created: DownloadSchedule = {
+      id: nextId,
+      name: payload.name,
+      scope_type: payload.scope_type,
+      person_id: payload.person_id ?? null,
+      person_name: person?.display_name ?? null,
+      source_slug: payload.source_slug ?? null,
+      urls: payload.urls ?? [],
+      tool: payload.tool ?? 'auto',
+      interval_minutes: payload.interval_minutes,
+      max_items_override: payload.max_items_override ?? null,
+      enabled: payload.enabled ?? true,
+      last_run_at: null,
+      next_run_at: nextRun,
+      last_status: null,
+      last_job_ids: [],
+      last_error: null,
+      created_at: now.toISOString(),
+      updated_at: now.toISOString(),
+    };
+    setDownloadSchedules((prev) => [created, ...prev]);
+    return created;
+  };
+
+  const handleUpdateSchedule = async (
+    scheduleId: number,
+    payload: Partial<DownloadSchedulePayload>,
+  ): Promise<DownloadSchedule> => {
+    if (backendConnected) {
+      const updated = await centerfoldApi.updateDownloadSchedule(scheduleId, payload);
+      setDownloadSchedules((prev) => prev.map((s) => (s.id === scheduleId ? updated : s)));
+      return updated;
+    }
+    const now = new Date();
+    let updatedRec: DownloadSchedule | null = null;
+    setDownloadSchedules((prev) =>
+      prev.map((s) => {
+        if (s.id !== scheduleId) return s;
+        const nextInterval = payload.interval_minutes ?? s.interval_minutes;
+        const personId = payload.person_id !== undefined ? payload.person_id : s.person_id;
+        const person = personId ? localPeople.find((p) => p.id === personId) : null;
+        updatedRec = {
+          ...s,
+          name: payload.name ?? s.name,
+          scope_type: payload.scope_type ?? s.scope_type,
+          person_id: personId ?? null,
+          person_name: person?.display_name ?? null,
+          source_slug:
+            payload.source_slug !== undefined ? payload.source_slug : s.source_slug,
+          urls: payload.urls ?? s.urls,
+          tool: payload.tool ?? s.tool,
+          interval_minutes: nextInterval,
+          max_items_override:
+            payload.max_items_override !== undefined
+              ? payload.max_items_override
+              : s.max_items_override,
+          enabled: payload.enabled !== undefined ? payload.enabled : s.enabled,
+          next_run_at: new Date(now.getTime() + nextInterval * 60_000).toISOString(),
+          updated_at: now.toISOString(),
+        };
+        return updatedRec;
+      }),
+    );
+    return updatedRec!;
+  };
+
+  const handleDeleteSchedule = async (scheduleId: number) => {
+    if (backendConnected) {
+      await centerfoldApi.deleteDownloadSchedule(scheduleId);
+    }
+    setDownloadSchedules((prev) => prev.filter((s) => s.id !== scheduleId));
+  };
+
+  const handleRunScheduleNow = async (scheduleId: number): Promise<ScheduleRunResponse> => {
+    if (backendConnected) {
+      const res = await centerfoldApi.runDownloadScheduleNow(scheduleId);
+      setDownloadSchedules((prev) =>
+        prev.map((s) => (s.id === scheduleId ? res.schedule : s)),
+      );
+      if (res.queued_jobs.length > 0) {
+        setDownloadJobs((prev) => [...res.queued_jobs, ...prev]);
+      }
+      return res;
+    }
+    const now = new Date();
+    const target = downloadSchedules.find((s) => s.id === scheduleId);
+    if (!target) {
+      throw new Error('Schedule not found.');
+    }
+    const jobId = `download-sched-${Date.now().toString(36)}`;
+    const sampleUrl =
+      target.urls[0] ||
+      (target.source_slug === 'instagram'
+        ? 'https://instagram.com/clairedelacroix'
+        : 'https://x.com/example_handle');
+    const profile =
+      downloadProfiles.find((p) => p.slug === target.source_slug) ??
+      downloadProfiles.find((p) => p.slug === 'default');
+    const effectiveCap = target.max_items_override ?? profile?.max_items ?? null;
+    const fakeJob: JobRecord = {
+      id: jobId,
+      job_type: 'download',
+      status: 'completed',
+      payload: {
+        url: sampleUrl,
+        domain: new URL(sampleUrl).hostname.toLowerCase(),
+        requested_tool: target.tool,
+        resolved_tool: profile?.preferred_tool === 'yt-dlp' ? 'yt-dlp' : 'gallery-dl',
+        person_id: target.person_id,
+        person_name: target.person_name,
+        source_override: target.source_slug,
+        profile_slug: profile?.slug ?? 'default',
+        max_items_override: effectiveCap,
+      },
+      result: {
+        tool: profile?.preferred_tool === 'yt-dlp' ? 'yt-dlp' : 'gallery-dl',
+        profile_slug: profile?.slug ?? 'default',
+        ...(effectiveCap != null ? { max_items_applied: effectiveCap } : {}),
+        staged_files: 4,
+        imported: 4,
+        duplicates_skipped: 0,
+        errors: 0,
+      },
+      progress_current: 4,
+      progress_total: 4,
+      attempt_count: 1,
+      max_attempts: 3,
+      next_retry_at: null,
+      target_domain: new URL(sampleUrl).hostname.toLowerCase(),
+      error_message: null,
+      created_at: now.toISOString(),
+      started_at: now.toISOString(),
+      finished_at: now.toISOString(),
+      logs: [
+        {
+          id: 1,
+          level: 'INFO',
+          message: `Triggered from schedule '${target.name}' (cap=${effectiveCap ?? 'unlimited'}).`,
+          created_at: now.toISOString(),
+        },
+      ],
+    };
+    const updatedSched: DownloadSchedule = {
+      ...target,
+      last_run_at: now.toISOString(),
+      next_run_at: new Date(now.getTime() + target.interval_minutes * 60_000).toISOString(),
+      last_status: 'queued',
+      last_job_ids: [jobId],
+      last_error: null,
+      updated_at: now.toISOString(),
+    };
+    setDownloadSchedules((prev) =>
+      prev.map((s) => (s.id === scheduleId ? updatedSched : s)),
+    );
+    setDownloadJobs((prev) => [fakeJob, ...prev]);
+    return {
+      schedule: updatedSched,
+      queued_jobs: [fakeJob],
+      message: `Queued 1 job for schedule '${target.name}' (preview mode).`,
+    };
+  };
+
+  const handleSyncPersonDownloadSources = async (
+    personId: number,
+  ): Promise<PersonDownloadSourcesSyncResponse> => {
+    if (backendConnected) {
+      const res = await centerfoldApi.syncPersonDownloadSources(personId);
+      const allSchedules = await centerfoldApi.listDownloadSchedules().catch(() => null);
+      if (allSchedules) {
+        setDownloadSchedules(allSchedules);
+      } else if (res.created_schedules.length > 0) {
+        setDownloadSchedules((prev) => [...res.created_schedules, ...prev]);
+      }
+      return res;
+    }
+
+    const person =
+      localPeople.find((p) => p.id === personId) ??
+      (profilePerson?.id === personId ? profilePerson : null);
+    if (!person) {
+      throw new Error('Subject not found.');
+    }
+    const created = detectPreviewDownloadSourcesForPerson(
+      person,
+      downloadSchedules,
+      downloadProfiles,
+    );
+    const nextAll = created.length > 0 ? [...created, ...downloadSchedules] : downloadSchedules;
+    if (created.length > 0) {
+      setDownloadSchedules(nextAll);
+    }
+    return {
+      person_id: personId,
+      created_count: created.length,
+      created_schedules: created,
+      schedules: nextAll.filter((s) => s.person_id === personId),
+    };
+  };
+
+  // ---------------------------------------------------------------------------
+  // Unified Multi-Source Tags Hub Actions
+  // ---------------------------------------------------------------------------
+  const refreshHubTags = useCallback(async () => {
+    if (!backendConnected) return;
+    setHubTagsLoading(true);
+    try {
+      const [hubList, simpleTags] = await Promise.all([
+        centerfoldApi.listHubTags({ limit: 250 }),
+        centerfoldApi.listTags(),
+      ]);
+      setHubTags(hubList);
+      setTags(simpleTags);
+    } finally {
+      setHubTagsLoading(false);
+    }
+  }, [backendConnected]);
+
+  const handleSyncHubTags = async (sources: TagSyncSource[]): Promise<TagsSyncResponse> => {
+    if (backendConnected) {
+      const res = await centerfoldApi.syncHubTags(sources);
+      await refreshHubTags();
+      return res;
+    }
+    const wantAll = sources.includes('all');
+    const results = [];
+    if (wantAll || sources.includes('stash')) {
+      results.push({
+        source: 'stash',
+        ok: Boolean(integrationsConfig.stash.enabled && integrationsConfig.stash.url),
+        imported: 0,
+        updated: 2,
+        links_added: 3,
+        message: 'Preview mode: synced Stash tag catalog and performer tag links.',
+      });
+    }
+    if (wantAll || sources.includes('sidecar')) {
+      results.push({
+        source: 'sidecar',
+        ok: true,
+        imported: 0,
+        updated: 2,
+        links_added: 2,
+        message: 'Preview mode: extracted tags from sidecar metadata and Babepedia profiles.',
+      });
+    }
+    if (wantAll || sources.includes('stashdb')) {
+      results.push({
+        source: 'stashdb',
+        ok: Boolean(providersConfig.stashdb.enabled && providersConfig.stashdb.has_api_key),
+        imported: 0,
+        updated: 1,
+        links_added: 0,
+        message: 'Preview mode: synced StashDB taxonomy.',
+      });
+    }
+    return {
+      total_imported: 0,
+      total_updated: results.reduce((acc, r) => acc + r.updated, 0),
+      total_links_added: results.reduce((acc, r) => acc + r.links_added, 0),
+      results,
+    };
+  };
+
+  const handleCreateHubTag = async (payload: HubTagCreatePayload): Promise<HubTag> => {
+    if (backendConnected) {
+      const created = await centerfoldApi.createHubTag(payload);
+      await refreshHubTags();
+      return created;
+    }
+    const slug =
+      payload.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, '') || `tag-${Date.now().toString(36)}`;
+    const existing = hubTags.find((t) => t.slug === slug);
+    if (existing) return existing;
+    const now = new Date().toISOString();
+    const created: HubTag = {
+      id: hubTags.reduce((m, t) => Math.max(m, t.id), 0) + 1,
+      name: payload.name,
+      slug,
+      source: 'local',
+      external_id: null,
+      description: payload.description ?? '',
+      aliases: payload.aliases ?? [],
+      category: payload.category ?? null,
+      local_media_count: 0,
+      local_people_count: 0,
+      external_scene_count: 0,
+      external_performer_count: 0,
+      created_at: now,
+      updated_at: now,
+    };
+    setHubTags((prev) => [created, ...prev]);
+    return created;
+  };
+
+  const handleDeleteHubTag = async (tagId: number) => {
+    if (backendConnected) {
+      await centerfoldApi.deleteHubTag(tagId);
+      await refreshHubTags();
+      return;
+    }
+    setHubTags((prev) => prev.filter((t) => t.id !== tagId));
+  };
+
+  const handleLoadTagDetail = async (tagSlug: string): Promise<TagDetailResponse> => {
+    if (backendConnected) {
+      return centerfoldApi.getHubTagDetail(tagSlug, 48);
+    }
+    const tag = hubTags.find((t) => t.slug === tagSlug);
+    if (!tag) throw new Error('Tag not found.');
+    const matchingMedia = localMedia.filter((m) =>
+      m.tags.some((t) => t.toLowerCase() === tag.name.toLowerCase() || t.toLowerCase() === tag.slug),
+    );
+    const mediaPersonIds = new Set(
+      matchingMedia.map((m) => m.person_id).filter((id): id is number => id != null),
+    );
+    const matchingPeople =
+      mediaPersonIds.size > 0
+        ? localPeople.filter((p) => mediaPersonIds.has(p.id))
+        : tag.local_people_count > 0
+          ? localPeople.slice(0, tag.local_people_count)
+          : [];
+    return {
+      tag,
+      people: matchingPeople,
+      media: matchingMedia,
+      media_total: matchingMedia.length,
+    };
+  };
+
+  // ---------------------------------------------------------------------------
   // Navigation helpers
   // ---------------------------------------------------------------------------
   const openPersonProfile = (personId: number) => {
@@ -1864,6 +2629,7 @@ export default function App() {
   const navItems: Array<{ id: PrimarySection; label: string; icon: typeof LayoutGrid }> = [
     { id: 'feed', label: 'Feed', icon: LayoutGrid },
     { id: 'people', label: 'People', icon: Users },
+    { id: 'tags', label: 'Tags', icon: Tag },
     { id: 'discover', label: 'Discover', icon: Compass },
     { id: 'downloads', label: 'Downloads', icon: Download },
     { id: 'unsorted', label: 'Unsorted', icon: Inbox },
@@ -2053,6 +2819,8 @@ export default function App() {
               stashLoading={profileStashLoading}
               whisparrStatus={profileWhisparrStatus}
               whisparrLoading={profileWhisparrLoading}
+              downloadSources={downloadSchedules.filter((s) => s.person_id === profilePerson.id)}
+              downloadProfiles={downloadProfiles}
               onBack={() => setActivePersonId(null)}
               onSelectSource={(src) => {
                 setProfileSourceFilter(src);
@@ -2066,6 +2834,11 @@ export default function App() {
               onStashPageChange={setProfileStashPage}
               onMonitorWhisparr={handleMonitorWhisparr}
               onTriggerWhisparrSearch={handleTriggerWhisparrSearch}
+              onRunDownloadSource={handleRunScheduleNow}
+              onUpdateDownloadSource={handleUpdateSchedule}
+              onCreateDownloadSource={handleCreateSchedule}
+              onDeleteDownloadSource={handleDeleteSchedule}
+              onSyncDownloadSources={handleSyncPersonDownloadSources}
               onToggleFollow={handleToggleFollowPerson}
               onToggleFavoritePerson={handleToggleFavoritePerson}
               onManageIdentity={(p) => setIdentityDrawerPersonId(p.id)}
@@ -2117,6 +2890,9 @@ export default function App() {
               loading={discoverLoading}
               warnings={discoverWarnings}
               providers={discoverProviders}
+              boards={discoverBoards}
+              activeBoardId={activeDiscoverBoardId}
+              filters={discoverFilters}
               onCategoryChange={(cat) => {
                 setDiscoverCategory(cat);
                 setDiscoverPage(1);
@@ -2135,11 +2911,44 @@ export default function App() {
                 setDiscoverPage(1);
               }}
               onRefresh={() => void loadDiscover()}
+              onSelectBoard={handleSelectDiscoverBoard}
+              onFiltersChange={handleDiscoverFiltersChange}
+              onClearFilters={handleClearDiscoverFilters}
+              onCreateBoard={handleCreateDiscoverBoard}
+              onUpdateBoard={handleUpdateDiscoverBoard}
+              onDeleteBoard={handleDeleteDiscoverBoard}
+              onResetBoards={handleResetDiscoverBoards}
               onPreviewProfile={handlePreviewDiscoverProfile}
               onFollow={handleFollowDiscoveredSubject}
               onOpenPerson={openPersonProfile}
               onOpenProvidersSettings={() => {
                 setSettingsTab('providers');
+                setSection('settings');
+              }}
+            />
+          )}
+
+          {section === 'tags' && (
+            <TagsView
+              tags={hubTags}
+              loading={hubTagsLoading}
+              stashConfigured={Boolean(
+                integrationsConfig.stash.enabled && integrationsConfig.stash.url,
+              )}
+              onSyncTags={handleSyncHubTags}
+              onCreateTag={handleCreateHubTag}
+              onDeleteTag={handleDeleteHubTag}
+              onLoadTagDetail={handleLoadTagDetail}
+              onOpenTagInFeed={(tagName) => {
+                setFeedScope('all');
+                setFeedTag(tagName);
+                setFeedPage(1);
+                setSection('feed');
+              }}
+              onOpenPerson={openPersonProfile}
+              onOpenLightbox={openLightbox}
+              onOpenIntegrationsSettings={() => {
+                setSettingsTab('integrations');
                 setSection('settings');
               }}
             />
@@ -2151,6 +2960,9 @@ export default function App() {
               expandedJobLogs={expandedJobLogs}
               loading={downloadsLoading}
               cookiesConfigured={cookiesStatus.exists}
+              people={allPeopleOptions}
+              profiles={downloadProfiles}
+              schedules={downloadSchedules}
               onOpenAddModal={() => setAddDownloadOpen(true)}
               onRefresh={() => void refreshDownloadQueue()}
               onExpandJob={handleExpandDownloadJob}
@@ -2164,6 +2976,14 @@ export default function App() {
                 setSettingsTab('sources_yaml');
                 setSection('settings');
               }}
+              onCreateProfile={handleCreateDownloadProfile}
+              onUpdateProfile={handleUpdateDownloadProfile}
+              onDeleteProfile={handleDeleteDownloadProfile}
+              onResetProfiles={handleResetDownloadProfiles}
+              onCreateSchedule={handleCreateSchedule}
+              onUpdateSchedule={handleUpdateSchedule}
+              onDeleteSchedule={handleDeleteSchedule}
+              onRunScheduleNow={handleRunScheduleNow}
             />
           )}
 
@@ -2174,6 +2994,7 @@ export default function App() {
                   [
                     { id: 'providers', label: 'Providers' },
                     { id: 'integrations', label: 'Stash & Whisparr' },
+                    { id: 'download_profiles', label: 'Download Sources' },
                     { id: 'scanner', label: 'Library Scanner' },
                     { id: 'classifier', label: 'Stage 1 Classifier' },
                     { id: 'sources_yaml', label: 'sources.yaml' },
@@ -2209,6 +3030,17 @@ export default function App() {
                   onSaveConfig={handleSaveIntegrationsConfig}
                   onTestStash={handleTestStashConnection}
                   onTestWhisparr={handleTestWhisparrConnection}
+                />
+              )}
+
+              {settingsTab === 'download_profiles' && (
+                <DownloadProfilesView
+                  profiles={downloadProfiles}
+                  loading={downloadsLoading}
+                  onCreateProfile={handleCreateDownloadProfile}
+                  onUpdateProfile={handleUpdateDownloadProfile}
+                  onDeleteProfile={handleDeleteDownloadProfile}
+                  onResetProfiles={handleResetDownloadProfiles}
                 />
               )}
 

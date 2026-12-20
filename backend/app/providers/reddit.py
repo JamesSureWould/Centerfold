@@ -10,6 +10,7 @@ from typing import Any
 
 from app.providers._http import AsyncRequestFn, request_json
 from app.providers.base import (
+    DiscoverFilters,
     ExternalIdRef,
     MetadataProvider,
     ProviderProfile,
@@ -209,19 +210,35 @@ class RedditVisualProvider(MetadataProvider):
             score=score,
             resolved_provider=resolved.provider if resolved else None,
             resolved_external_id=resolved.external_id if resolved else None,
+            gender=resolved.gender if resolved else None,
+            birthdate=resolved.birthdate if resolved else None,
+            age=resolved.age if resolved else None,
+            scene_count=resolved.scene_count if resolved else None,
         )
         self._post_cache[post_id] = card
         return card
 
-    async def get_trending(self, page: int = 1) -> list[ProviderSearchResult]:
+    async def get_trending(
+        self,
+        page: int = 1,
+        filters: DiscoverFilters | None = None,
+    ) -> list[ProviderSearchResult]:
         cfg = self._cfg()
-        subreddits: list[str] = list(cfg.get("subreddits") or [])
-        timeframe = str(cfg.get("timeframe") or "week")
+        subreddits: list[str] = (
+            [s.strip().removeprefix("r/") for s in filters.subreddits if s.strip()]
+            if (filters and filters.subreddits)
+            else list(cfg.get("subreddits") or [])
+        )
+        timeframe = (
+            str(filters.reddit_timeframe)
+            if (filters and filters.reddit_timeframe)
+            else str(cfg.get("timeframe") or "week")
+        )
+        min_upvotes = filters.min_upvotes if (filters and filters.min_upvotes is not None) else 0
         per_sub = max(2, min(int(cfg.get("posts_per_subreddit") or 10), 25))
         if not subreddits:
             return []
 
-        # Slice subreddits slightly on page > 1 or fetch larger limit & paginate
         fetch_limit = min(50, per_sub * max(1, int(page)))
         start_idx = (max(1, int(page)) - 1) * per_sub
 
@@ -241,16 +258,34 @@ class RedditVisualProvider(MetadataProvider):
                 post = child.get("data") if isinstance(child, dict) else None
                 if not isinstance(post, dict):
                     continue
+                if min_upvotes > 0 and int(post.get("score") or 0) < min_upvotes:
+                    continue
                 card = await self._build_card_from_post(post, sub)
                 if card is not None:
-                    cards.append(card)
+                    if filters is None or filters.matches_card(card):
+                        cards.append(card)
 
         cards.sort(key=lambda c: c.score or 0, reverse=True)
         return cards
 
-    async def search(self, name: str, limit: int = 12) -> list[ProviderSearchResult]:
+    async def search(
+        self,
+        name: str,
+        limit: int = 12,
+        filters: DiscoverFilters | None = None,
+    ) -> list[ProviderSearchResult]:
         query = (name or "").strip()
-        subreddits: list[str] = list(self._cfg().get("subreddits") or [])
+        subreddits: list[str] = (
+            [s.strip().removeprefix("r/") for s in filters.subreddits if s.strip()]
+            if (filters and filters.subreddits)
+            else list(self._cfg().get("subreddits") or [])
+        )
+        timeframe = (
+            str(filters.reddit_timeframe)
+            if (filters and filters.reddit_timeframe)
+            else "year"
+        )
+        min_upvotes = filters.min_upvotes if (filters and filters.min_upvotes is not None) else 0
         if not query or not subreddits:
             return []
 
@@ -264,7 +299,7 @@ class RedditVisualProvider(MetadataProvider):
                         "q": query,
                         "restrict_sr": "1",
                         "sort": "top",
-                        "t": "year",
+                        "t": timeframe,
                         "limit": per_sub,
                         "raw_json": 1,
                     },
@@ -277,8 +312,10 @@ class RedditVisualProvider(MetadataProvider):
                 post = child.get("data") if isinstance(child, dict) else None
                 if not isinstance(post, dict):
                     continue
+                if min_upvotes > 0 and int(post.get("score") or 0) < min_upvotes:
+                    continue
                 card = await self._build_card_from_post(post, sub)
-                if card is not None:
+                if card is not None and (filters is None or filters.matches_card(card)):
                     cards.append(card)
                 if len(cards) >= limit:
                     return cards

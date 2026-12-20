@@ -37,6 +37,7 @@ class BackgroundWorker:
         scanner: LibraryScanner,
         downloader: DownloadRunner | None = None,
         staging: StagingPipeline | None = None,
+        download_profiles: Any | None = None,
         rate_limit_sec: float = 2.0,
         default_max_attempts: int = 3,
         retry_backoff_sec: float = 10.0,
@@ -46,6 +47,7 @@ class BackgroundWorker:
         self.scanner = scanner
         self.downloader = downloader
         self.staging = staging
+        self.download_profiles = download_profiles
         self.rate_limit_sec = max(0.0, float(rate_limit_sec))
         self.default_max_attempts = max(1, int(default_max_attempts))
         self.retry_backoff_sec = max(0.1, float(retry_backoff_sec))
@@ -109,6 +111,8 @@ class BackgroundWorker:
         source_override: str | None = None,
         tool: ToolChoice = "auto",
         max_attempts: int | None = None,
+        max_items_override: int | None = None,
+        schedule_id: int | None = None,
         sync: bool = False,
     ) -> list[dict[str, Any]]:
         """Validate one or more URLs and enqueue a dedicated SQLite download job for each."""
@@ -119,18 +123,35 @@ class BackgroundWorker:
         attempts = max_attempts if max_attempts is not None else self.default_max_attempts
 
         # Validate every URL before creating any jobs so bad batches fail atomically
-        validated: list[tuple[str, str, str]] = []
+        validated: list[tuple[str, str, str, str | None, int | None]] = []
         for raw in urls:
             clean_url, host = validate_download_url(raw)
-            resolved_tool = detect_tool(clean_url, preferred=tool)
-            validated.append((clean_url, host, resolved_tool))
+            profile = (
+                self.download_profiles.resolve_for_url(clean_url, source_override=source_override)
+                if self.download_profiles is not None
+                else None
+            )
+            effective_preferred: ToolChoice = tool
+            if effective_preferred == "auto" and profile is not None and profile.preferred_tool != "auto":
+                effective_preferred = profile.preferred_tool
+            resolved_tool = detect_tool(clean_url, preferred=effective_preferred)
+            effective_max = (
+                max_items_override
+                if max_items_override is not None
+                else (profile.max_items if profile is not None else None)
+            )
+            validated.append((clean_url, host, resolved_tool, profile.slug if profile else None, effective_max))
 
-        for clean_url, host, resolved_tool in validated:
+        for clean_url, host, resolved_tool, profile_slug, effective_max in validated:
             payload = {
                 "url": clean_url,
                 "domain": host,
                 "requested_tool": tool,
                 "resolved_tool": resolved_tool,
+                "profile_slug": profile_slug,
+                "max_items_override": max_items_override,
+                "effective_max_items": effective_max,
+                "schedule_id": schedule_id,
                 "person_id": person_id,
                 "person_name": person_name.strip() if person_name and person_name.strip() else None,
                 "source_override": source_override.strip() if source_override and source_override.strip() else None,
@@ -141,9 +162,11 @@ class BackgroundWorker:
                 max_attempts=attempts,
                 target_domain=host,
             )
+            cap_note = f", max_items={effective_max}" if effective_max is not None else ""
+            prof_note = f", profile={profile_slug}" if profile_slug else ""
             self.jobs_repo.append_log(
                 str(job["id"]),
-                f"Queued {resolved_tool} download for {clean_url} (domain={host}, max_attempts={attempts}).",
+                f"Queued {resolved_tool} download for {clean_url} (domain={host}{prof_note}{cap_note}, max_attempts={attempts}).",
                 level="INFO",
             )
             created_jobs.append(job)
@@ -237,7 +260,17 @@ class BackgroundWorker:
         url = str(payload.get("url") or "")
         domain = payload.get("domain") or job.get("target_domain")
         requested_tool: ToolChoice = payload.get("requested_tool") or "auto"
-        resolved_tool = detect_tool(url, preferred=requested_tool)
+        source_override = payload.get("source_override")
+        max_items_override = payload.get("max_items_override")
+        profile = (
+            self.download_profiles.resolve_for_url(url, source_override=source_override)
+            if self.download_profiles is not None
+            else None
+        )
+        effective_preferred: ToolChoice = requested_tool
+        if effective_preferred == "auto" and profile is not None and profile.preferred_tool != "auto":
+            effective_preferred = profile.preferred_tool
+        resolved_tool = detect_tool(url, preferred=effective_preferred)
 
         await self._apply_domain_rate_limit(job_id, domain)
         self.jobs_repo.mark_running(job_id, total=0, increment_attempt=True)
@@ -257,6 +290,8 @@ class BackgroundWorker:
                 job_id=job_id,
                 url=url,
                 tool=resolved_tool,
+                profile=profile,
+                max_items_override=max_items_override,
                 log_callback=_log,
             )
             staging_result = await self.staging.process_job_inbox(
@@ -264,13 +299,16 @@ class BackgroundWorker:
                 submitted_url=url,
                 person_id=payload.get("person_id"),
                 person_name=payload.get("person_name"),
-                source_override=payload.get("source_override"),
+                source_override=source_override,
                 cleanup_inbox=True,
                 log_callback=_log,
             )
             result_summary = {
                 "tool": outcome.tool,
                 "used_cookies": outcome.used_cookies,
+                "profile_slug": outcome.profile_slug,
+                "max_items_applied": outcome.max_items_applied,
+                "reached_item_limit": outcome.reached_item_limit,
                 **staging_result,
             }
             self.jobs_repo.mark_completed(job_id, result_summary)

@@ -15,14 +15,24 @@ from app.api.schemas import (
     ClassifierTestResponse,
     CookiesStatusOut,
     CookiesUpdateRequest,
+    DiscoverBoardCreate,
+    DiscoverBoardOut,
+    DiscoverBoardUpdate,
     DiscoverFeedOut,
     DiscoverFollowOut,
     DiscoverFollowRequest,
     DiscoverProfilePreviewOut,
     DiscoverSearchOut,
     DownloadBatchCreate,
+    DownloadScheduleCreate,
+    DownloadScheduleOut,
+    DownloadScheduleUpdate,
+    DownloadSourceProfileOut,
+    DownloadSourceProfilePayload,
     ExternalIdCreate,
     FavoriteToggleRequest,
+    HubTagCreate,
+    HubTagOut,
     IntegrationsConfigOut,
     IntegrationsConfigUpdate,
     IntegrationTestOut,
@@ -35,17 +45,22 @@ from app.api.schemas import (
     PaginatedMediaOut,
     PaginatedPeopleOut,
     PersonCreate,
+    PersonDownloadSourcesSyncOut,
     PersonOut,
     PersonProfileOut,
     PersonUpdate,
     ProvidersConfigOut,
     ProvidersConfigUpdate,
     ScanRequest,
+    ScheduleRunOut,
     SourcesYamlPayload,
     SourcesYamlRawOut,
     SourcesYamlValidationOut,
     StashPersonScenesOut,
     TagCountOut,
+    TagDetailOut,
+    TagsSyncOut,
+    TagsSyncRequest,
     WhisparrActionOut,
     WhisparrMonitorRequest,
     WhisparrPerformerStatusOut,
@@ -60,6 +75,8 @@ from app.db.repositories import (
     JobRepository,
     MediaRepository,
     PeopleRepository,
+    ScheduleRepository,
+    TagRepository,
 )
 from app.integrations import (
     IntegrationRegistry,
@@ -67,10 +84,20 @@ from app.integrations import (
     StashIntegration,
     WhisparrIntegration,
 )
-from app.providers import ProviderConfigStore, ProviderRegistry
+from app.providers import (
+    DiscoverBoardsStore,
+    DiscoverFilters,
+    ProviderConfigStore,
+    ProviderRegistry,
+    board_to_filters,
+)
 from app.services.cookies import delete_cookies_file, get_cookies_status, save_cookies_file
 from app.services.discovery import DiscoveryService
-from app.services.downloader import InvalidDownloadUrlError
+from app.services.download_profiles import DownloadProfilesStore
+from app.services.downloader import InvalidDownloadUrlError, validate_download_url
+from app.services.person_sources import sync_person_download_sources
+from app.services.scheduler import DownloadScheduler
+from app.services.tags_sync import TagsSyncService
 from app.services.worker import BackgroundWorker
 from app.storage import PathConfinementError, StorageManager, classify_media_kind, safe_resolve
 
@@ -304,10 +331,11 @@ async def list_people(
 
 @router.post("/people", response_model=PersonOut, status_code=status.HTTP_201_CREATED)
 async def create_person(payload: PersonCreate, request: Request) -> dict[str, Any]:
-    """Create a new first-class Person entity with optional aliases and external IDs."""
-    people_repo: PeopleRepository = _state(request).people_repo
+    """Create a new first-class Person entity and auto-populate download tasks from detected social handles/URLs."""
+    st = _state(request)
+    people_repo: PeopleRepository = st.people_repo
     try:
-        return people_repo.create_person(
+        person = people_repo.create_person(
             display_name=payload.display_name,
             sort_name=payload.sort_name,
             bio=payload.bio,
@@ -320,6 +348,13 @@ async def create_person(payload: PersonCreate, request: Request) -> dict[str, An
         )
     except DuplicateEntityError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+
+    sync_person_download_sources(
+        person,
+        schedules_repo=st.schedules_repo,
+        download_profiles=st.download_profiles,
+    )
+    return person
 
 
 @router.get("/people/{person_id}", response_model=PersonOut)
@@ -416,9 +451,10 @@ async def delete_person_alias(person_id: int, alias_id: int, request: Request) -
 async def add_person_external_id(
     person_id: int, payload: ExternalIdCreate, request: Request
 ) -> dict[str, Any]:
-    people_repo: PeopleRepository = _state(request).people_repo
+    st = _state(request)
+    people_repo: PeopleRepository = st.people_repo
     try:
-        return people_repo.add_external_id(
+        person = people_repo.add_external_id(
             person_id,
             provider=payload.provider,
             external_id=payload.external_id,
@@ -432,6 +468,13 @@ async def add_person_external_id(
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
+    sync_person_download_sources(
+        person,
+        schedules_repo=st.schedules_repo,
+        download_profiles=st.download_profiles,
+    )
+    return person
+
 
 @router.delete("/people/{person_id}/external-ids/{external_id_row_id}", response_model=PersonOut)
 async def delete_person_external_id(
@@ -442,6 +485,40 @@ async def delete_person_external_id(
         return people_repo.delete_external_id(person_id, external_id_row_id)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.get("/people/{person_id}/download-sources", response_model=list[DownloadScheduleOut])
+async def list_person_download_sources(person_id: int, request: Request) -> list[dict[str, Any]]:
+    """List all per-person download tasks (auto-populated or manually added) for a subject."""
+    st = _state(request)
+    try:
+        st.people_repo.get_person(person_id)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return st.schedules_repo.list_schedules(person_id=person_id)
+
+
+@router.post("/people/{person_id}/download-sources/sync", response_model=PersonDownloadSourcesSyncOut)
+async def sync_person_download_sources_route(person_id: int, request: Request) -> dict[str, Any]:
+    """Scan a person's social handles and linked URLs and populate any missing ready-to-run download tasks."""
+    st = _state(request)
+    try:
+        person = st.people_repo.get_person(person_id)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+    created = sync_person_download_sources(
+        person,
+        schedules_repo=st.schedules_repo,
+        download_profiles=st.download_profiles,
+    )
+    schedules = st.schedules_repo.list_schedules(person_id=person_id)
+    return {
+        "person_id": person_id,
+        "created_count": len(created),
+        "created_schedules": created,
+        "schedules": schedules,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -752,19 +829,123 @@ async def test_classifier(payload: ClassifierTestRequest, request: Request) -> C
 # Phase 4: Discover Hub, Multi-Provider Search, Follow & Provider Settings
 # ---------------------------------------------------------------------------
 
+@router.get("/discover/boards", response_model=list[DiscoverBoardOut])
+async def list_discover_boards(request: Request) -> list[dict[str, Any]]:
+    """List saved and preset one-click Discover Boards."""
+    boards_store: DiscoverBoardsStore = _state(request).discover_boards
+    return boards_store.list_boards()
+
+
+@router.post("/discover/boards", response_model=DiscoverBoardOut, status_code=status.HTTP_201_CREATED)
+async def create_discover_board(
+    payload: DiscoverBoardCreate,
+    request: Request,
+) -> dict[str, Any]:
+    """Create a custom Discover Board with saved provider & filter restrictions."""
+    boards_store: DiscoverBoardsStore = _state(request).discover_boards
+    try:
+        return boards_store.create_board(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/discover/boards/reset", response_model=list[DiscoverBoardOut])
+async def reset_discover_boards(request: Request) -> list[dict[str, Any]]:
+    """Restore built-in starter Discover Boards."""
+    boards_store: DiscoverBoardsStore = _state(request).discover_boards
+    return boards_store.reset_defaults()
+
+
+@router.put("/discover/boards/{board_id}", response_model=DiscoverBoardOut)
+async def update_discover_board(
+    board_id: str,
+    payload: DiscoverBoardUpdate,
+    request: Request,
+) -> dict[str, Any]:
+    """Update an existing Discover Board's name, provider scope, or filter restrictions."""
+    boards_store: DiscoverBoardsStore = _state(request).discover_boards
+    try:
+        patch = payload.model_dump(exclude_unset=True)
+        return boards_store.update_board(board_id, patch)
+    except KeyError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/discover/boards/{board_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    response_model=None,
+)
+async def delete_discover_board(board_id: str, request: Request) -> Response:
+    """Delete a Discover Board by ID."""
+    boards_store: DiscoverBoardsStore = _state(request).discover_boards
+    if not boards_store.delete_board(board_id):
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Discover board not found.")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
 @router.get("/discover", response_model=DiscoverFeedOut)
 async def discover_feed(
     request: Request,
     category: Literal["all", "celebs", "models", "adult", "reddit"] = Query(default="all"),
     page: int = Query(default=1, ge=1, le=20),
     hide_followed: bool = Query(default=False),
+    board_id: str | None = Query(default=None, max_length=64),
+    providers: str | None = Query(default=None, max_length=120),
+    gender: Literal["any", "female", "male", "non_binary"] = Query(default="any"),
+    min_age: int | None = Query(default=None, ge=18, le=99),
+    max_age: int | None = Query(default=None, ge=18, le=99),
+    min_scenes: int | None = Query(default=None, ge=0, le=10000),
+    min_upvotes: int | None = Query(default=None, ge=0, le=1000000),
+    reddit_timeframe: Literal["day", "week", "month", "year"] | None = Query(default=None),
+    subreddits: str | None = Query(default=None, max_length=400),
+    sort_by: Literal["trending", "newest", "scene_count", "upvotes"] | None = Query(default=None),
 ) -> dict[str, Any]:
-    """Return trending/discovery cards across enabled providers (TMDB, Babepedia, StashDB, Reddit Visual Feed)."""
-    discovery: DiscoveryService = _state(request).discovery
+    """Return trending/discovery cards across enabled providers with optional Board presets and live filters."""
+    st = _state(request)
+    discovery: DiscoveryService = st.discovery
+
+    if min_age is not None and max_age is not None and min_age > max_age:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="min_age cannot be greater than max_age.",
+        )
+
+    effective_hide_followed = hide_followed
+    base_filters = DiscoverFilters()
+
+    if board_id:
+        boards_store: DiscoverBoardsStore = st.discover_boards
+        board = boards_store.get_board(board_id)
+        if board is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Board '{board_id}' not found.")
+        base_filters = board_to_filters(board)
+        if board.get("hide_followed") and not hide_followed:
+            effective_hide_followed = True
+
+    provider_list = [p.strip().lower() for p in providers.split(",") if p.strip()] if providers else None
+    sub_list = [s.strip().removeprefix("r/") for s in subreddits.split(",") if s.strip()] if subreddits else None
+
+    filters = DiscoverFilters(
+        providers=provider_list if provider_list is not None else base_filters.providers,
+        gender=gender if gender != "any" else base_filters.gender,
+        min_age=min_age if min_age is not None else base_filters.min_age,
+        max_age=max_age if max_age is not None else base_filters.max_age,
+        min_scenes=min_scenes if min_scenes is not None else base_filters.min_scenes,
+        min_upvotes=min_upvotes if min_upvotes is not None else base_filters.min_upvotes,
+        reddit_timeframe=reddit_timeframe if reddit_timeframe is not None else base_filters.reddit_timeframe,
+        subreddits=sub_list if sub_list is not None else base_filters.subreddits,
+        sort_by=sort_by if sort_by is not None else base_filters.sort_by,
+    )
+
     return await discovery.get_feed(
         category=category,
         page=page,
-        hide_followed=hide_followed,
+        hide_followed=effective_hide_followed,
+        filters=filters if filters.is_active() else None,
     )
 
 
@@ -775,15 +956,29 @@ async def discover_search(
     providers: str | None = Query(default=None, max_length=120),
     limit: int = Query(default=12, ge=1, le=40),
     hide_followed: bool = Query(default=False),
+    gender: Literal["any", "female", "male", "non_binary"] = Query(default="any"),
+    min_age: int | None = Query(default=None, ge=18, le=99),
+    max_age: int | None = Query(default=None, ge=18, le=99),
+    min_scenes: int | None = Query(default=None, ge=0, le=10000),
+    min_upvotes: int | None = Query(default=None, ge=0, le=1000000),
 ) -> dict[str, Any]:
-    """Query all enabled MetadataProviders concurrently for the manual Add Person search bar."""
+    """Query enabled MetadataProviders concurrently with optional gender, age, scene, and upvote filters."""
     discovery: DiscoveryService = _state(request).discovery
     provider_keys = [p.strip().lower() for p in providers.split(",") if p.strip()] if providers else None
+    filters = DiscoverFilters(
+        providers=provider_keys,
+        gender=gender,
+        min_age=min_age,
+        max_age=max_age,
+        min_scenes=min_scenes,
+        min_upvotes=min_upvotes,
+    )
     return await discovery.search_providers(
         query=q.strip(),
         limit=limit,
         provider_keys=provider_keys,
         hide_followed=hide_followed,
+        filters=filters if filters.is_active() else None,
     )
 
 
@@ -1063,4 +1258,258 @@ async def trigger_whisparr_missing_search(person_id: int, request: Request) -> d
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=status.HTTP_502_BAD_GATEWAY, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Per-Source Download Settings (/config/download_profiles.json)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/config/download-profiles", response_model=list[DownloadSourceProfileOut])
+async def list_download_profiles(request: Request) -> list[dict[str, Any]]:
+    """Return all configured per-source download rules (limits, pacing, archives, tool defaults)."""
+    store: DownloadProfilesStore = _state(request).download_profiles
+    return store.list_profiles()
+
+
+@router.post(
+    "/config/download-profiles",
+    response_model=DownloadSourceProfileOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_download_profile(
+    payload: DownloadSourceProfilePayload,
+    request: Request,
+) -> dict[str, Any]:
+    """Create a new per-source download profile."""
+    store: DownloadProfilesStore = _state(request).download_profiles
+    try:
+        return store.upsert_profile(payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post("/config/download-profiles/reset", response_model=list[DownloadSourceProfileOut])
+async def reset_download_profiles(request: Request) -> list[dict[str, Any]]:
+    """Restore starter per-source download profiles (Instagram, Twitter/X, Reddit, TikTok, YouTube, RedGifs)."""
+    store: DownloadProfilesStore = _state(request).download_profiles
+    return store.reset_defaults()
+
+
+@router.put("/config/download-profiles/{slug}", response_model=DownloadSourceProfileOut)
+async def update_download_profile(
+    slug: str,
+    payload: DownloadSourceProfilePayload,
+    request: Request,
+) -> dict[str, Any]:
+    """Update settings for a specific download source profile."""
+    store: DownloadProfilesStore = _state(request).download_profiles
+    try:
+        return store.upsert_profile(payload.model_dump(), slug=slug)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/config/download-profiles/{slug}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    response_model=None,
+)
+async def delete_download_profile(slug: str, request: Request) -> Response:
+    """Delete a custom per-source download profile (Global Default cannot be removed)."""
+    store: DownloadProfilesStore = _state(request).download_profiles
+    try:
+        deleted = store.delete_profile(slug)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Download profile not found.")
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ---------------------------------------------------------------------------
+# Download Scheduler (Per Person, Per Source, or Custom URLs)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/schedules", response_model=list[DownloadScheduleOut])
+async def list_download_schedules(
+    request: Request,
+    person_id: int | None = Query(default=None, ge=1),
+) -> list[dict[str, Any]]:
+    """List all recurring download schedules (optionally filtered by person_id)."""
+    repo: ScheduleRepository = _state(request).schedules_repo
+    return repo.list_schedules(person_id=person_id)
+
+
+@router.post(
+    "/schedules",
+    response_model=DownloadScheduleOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def create_download_schedule(
+    payload: DownloadScheduleCreate,
+    request: Request,
+) -> dict[str, Any]:
+    """Create a recurring per-person, per-source, or URL download schedule."""
+    repo: ScheduleRepository = _state(request).schedules_repo
+    cleaned_urls: list[str] = []
+    try:
+        for raw_url in payload.urls:
+            if raw_url.strip():
+                clean_url, _ = validate_download_url(raw_url)
+                cleaned_urls.append(clean_url)
+        return repo.create_schedule(
+            name=payload.name,
+            scope_type=payload.scope_type,
+            person_id=payload.person_id,
+            source_slug=payload.source_slug,
+            urls=cleaned_urls,
+            tool=payload.tool,
+            interval_minutes=payload.interval_minutes,
+            max_items_override=payload.max_items_override,
+            enabled=payload.enabled,
+        )
+    except (InvalidDownloadUrlError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.put("/schedules/{schedule_id}", response_model=DownloadScheduleOut)
+async def update_download_schedule(
+    schedule_id: int,
+    payload: DownloadScheduleUpdate,
+    request: Request,
+) -> dict[str, Any]:
+    """Update interval, scope, URLs, item cap, or enabled toggle for a download schedule."""
+    repo: ScheduleRepository = _state(request).schedules_repo
+    updates = payload.model_dump(exclude_unset=True)
+    try:
+        if "urls" in updates and updates["urls"] is not None:
+            cleaned: list[str] = []
+            for raw_url in updates["urls"]:
+                if str(raw_url).strip():
+                    clean_url, _ = validate_download_url(str(raw_url))
+                    cleaned.append(clean_url)
+            updates["urls"] = cleaned
+        return repo.update_schedule(schedule_id, updates)
+    except (InvalidDownloadUrlError, ValueError) as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+@router.delete(
+    "/schedules/{schedule_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    response_model=None,
+)
+async def delete_download_schedule(schedule_id: int, request: Request) -> Response:
+    """Delete a download schedule."""
+    repo: ScheduleRepository = _state(request).schedules_repo
+    try:
+        repo.delete_schedule(schedule_id)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/schedules/{schedule_id}/run", response_model=ScheduleRunOut)
+async def run_download_schedule_now(schedule_id: int, request: Request) -> dict[str, Any]:
+    """Immediately execute a schedule, resolving target URLs and queuing download jobs."""
+    scheduler: DownloadScheduler = _state(request).scheduler
+    try:
+        return await scheduler.trigger_schedule(schedule_id)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Unified Tags Hub (Local Library, Stash, Sidecar Metadata, Subject Profiles, StashDB)
+# ---------------------------------------------------------------------------
+
+
+@router.get("/tags/hub", response_model=list[HubTagOut])
+async def list_hub_tags(
+    request: Request,
+    source: str = Query(default="all", max_length=32),
+    q: str | None = Query(default=None, max_length=120),
+    sort_by: Literal["count", "name", "stash_scenes"] = Query(default="count"),
+    limit: int = Query(default=250, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    """List tags across local media, Stash, sidecar metadata, and metadata providers."""
+    repo: TagRepository = _state(request).tags_repo
+    return repo.list_hub_tags(source=source, q=q, sort_by=sort_by, limit=limit)
+
+
+@router.post("/tags", response_model=HubTagOut, status_code=status.HTTP_201_CREATED)
+async def create_hub_tag(payload: HubTagCreate, request: Request) -> dict[str, Any]:
+    """Create or update a local tag directly in the Tags Hub."""
+    repo: TagRepository = _state(request).tags_repo
+    try:
+        tag_id, _ = repo.upsert_tag(
+            name=payload.name,
+            source="local",
+            description=payload.description,
+            category=payload.category,
+            aliases=payload.aliases,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+    tags = repo.list_hub_tags(q=payload.name, limit=50)
+    match = next((t for t in tags if t["id"] == tag_id), None)
+    if match is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Tag not found after creation.")
+    return match
+
+
+@router.delete(
+    "/tags/{tag_id}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    response_class=Response,
+    response_model=None,
+)
+async def delete_hub_tag(tag_id: int, request: Request) -> Response:
+    """Delete a tag and unlink it from media items and people."""
+    repo: TagRepository = _state(request).tags_repo
+    try:
+        repo.delete_tag(tag_id)
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/tags/sync", response_model=TagsSyncOut)
+async def sync_hub_tags(
+    request: Request,
+    payload: TagsSyncRequest | None = None,
+) -> dict[str, Any]:
+    """Pull and merge tags from Stash, indexed media sidecars/profiles, and StashDB."""
+    sync_service: TagsSyncService = _state(request).tags_sync
+    sources = list(payload.sources) if payload else ["all"]
+    return await sync_service.sync_sources(sources)
+
+
+@router.get("/tags/{tag_slug}/detail", response_model=TagDetailOut)
+async def get_hub_tag_detail(
+    tag_slug: str,
+    request: Request,
+    limit: int = Query(default=48, ge=1, le=120),
+) -> dict[str, Any]:
+    """Return tag metadata alongside linked People and matching local media items."""
+    st = _state(request)
+    repo: TagRepository = st.tags_repo
+    try:
+        return repo.get_tag_detail(
+            tag_slug,
+            media_repo=st.media_repo,
+            people_repo=st.people_repo,
+            limit=limit,
+        )
+    except EntityNotFoundError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
 

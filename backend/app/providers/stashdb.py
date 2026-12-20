@@ -1,4 +1,4 @@
-"""StashDBProvider — GraphQL API integration for performer search, aliases, portraits, and trending performers."""
+"""StashDBProvider — GraphQL API integration for performer search, aliases, portraits, and filtered discovery."""
 
 from __future__ import annotations
 
@@ -7,10 +7,13 @@ from urllib.parse import urlparse
 
 from app.providers._http import AsyncRequestFn, request_json
 from app.providers.base import (
+    DiscoverFilters,
     ExternalIdRef,
     MetadataProvider,
     ProviderProfile,
     ProviderSearchResult,
+    compute_age_from_birthdate,
+    normalize_gender_value,
 )
 from app.providers.config_store import DEFAULT_STASHDB_ENDPOINT, ProviderConfigStore
 
@@ -19,10 +22,12 @@ _PERFORMER_FIELDS = """
   name
   disambiguation
   aliases
+  gender
   country
   birth_date
   career_start_year
   career_end_year
+  scene_count
   images {
     url
     width
@@ -52,7 +57,18 @@ query FindPerformer($id: ID!) {{
 }}
 """
 
-_TRENDING_PERFORMERS_QUERY = f"""
+_QUERY_PERFORMERS_TEMPLATE = """
+query QueryPerformers($input: PerformerQueryInput!) {
+  queryPerformers(input: $input) {
+    count
+    performers {
+      %s
+    }
+  }
+}
+""" % _PERFORMER_FIELDS
+
+_TRENDING_PERFORMERS_FALLBACK_QUERY = f"""
 query QueryPerformers($page: Int!, $perPage: Int!) {{
   queryPerformers(input: {{ page: $page, per_page: $perPage, sort: CREATED_AT, direction: DESC }}) {{
     count
@@ -63,6 +79,12 @@ query QueryPerformers($page: Int!, $perPage: Int!) {{
 }}
 """
 
+_GENDER_TO_STASHDB_ENUM = {
+    "female": "FEMALE",
+    "male": "MALE",
+    "non_binary": "NON_BINARY",
+}
+
 
 def _pick_portrait_url(images: list[dict[str, Any]] | None) -> str | None:
     if not images:
@@ -70,7 +92,6 @@ def _pick_portrait_url(images: list[dict[str, Any]] | None) -> str | None:
     valid = [img for img in images if isinstance(img, dict) and isinstance(img.get("url"), str) and img["url"].strip()]
     if not valid:
         return None
-    # Prefer portrait aspect ratio (height >= width) with good resolution
     portraits = [img for img in valid if int(img.get("height") or 0) >= int(img.get("width") or 0)]
     pool = portraits or valid
     pool.sort(key=lambda i: int(i.get("height") or 0) * int(i.get("width") or 0), reverse=True)
@@ -177,6 +198,10 @@ class StashDBProvider(MetadataProvider):
         name = str(entry.get("name") or "").strip()
         aliases = [str(a).strip() for a in (entry.get("aliases") or []) if isinstance(a, str) and a.strip()]
         _, source_urls = _extract_social_refs(entry.get("urls"))
+        birthdate = str(entry.get("birth_date") or "").strip() or None
+        age = compute_age_from_birthdate(birthdate)
+        raw_scenes = entry.get("scene_count")
+        scene_count = int(raw_scenes) if isinstance(raw_scenes, (int, float)) else None
 
         return ProviderSearchResult(
             provider="stashdb",
@@ -189,36 +214,113 @@ class StashDBProvider(MetadataProvider):
             summary=_build_performer_summary(entry),
             url=f"https://stashdb.org/performers/{perf_id}" if perf_id else None,
             source_urls=source_urls,
+            gender=normalize_gender_value(entry.get("gender")),
+            birthdate=birthdate,
+            age=age,
+            scene_count=scene_count,
         )
 
-    async def search(self, name: str, limit: int = 20) -> list[ProviderSearchResult]:
+    async def search(
+        self,
+        name: str,
+        limit: int = 20,
+        filters: DiscoverFilters | None = None,
+    ) -> list[ProviderSearchResult]:
         term = (name or "").strip()
         if not term:
             return []
+        fetch_limit = max(1, min(int(limit) * (2 if filters and filters.is_active() else 1), 50))
         data = await self._graphql(
             _SEARCH_PERFORMERS_QUERY,
-            {"term": term, "limit": max(1, min(int(limit), 50))},
+            {"term": term, "limit": fetch_limit},
         )
         performers = data.get("searchPerformer") or []
-        return [
+        results = [
             self._to_search_result(p)
             for p in performers
             if isinstance(p, dict) and p.get("id") and p.get("name")
         ]
+        if filters is not None:
+            results = [c for c in results if filters.matches_card(c)]
+        return results[:limit]
 
-    async def get_trending(self, page: int = 1) -> list[ProviderSearchResult]:
-        safe_page = max(1, min(int(page), 20))
-        data = await self._graphql(
-            _TRENDING_PERFORMERS_QUERY,
-            {"page": safe_page, "perPage": 24},
-        )
+    async def _query_performers_page(
+        self,
+        *,
+        page: int,
+        per_page: int,
+        filters: DiscoverFilters | None,
+    ) -> list[dict[str, Any]]:
+        sort_enum = "CREATED_AT"
+        if filters and (filters.sort_by == "scene_count" or (filters.min_scenes and filters.sort_by != "newest")):
+            sort_enum = "SCENE_COUNT"
+
+        query_input: dict[str, Any] = {
+            "page": page,
+            "per_page": per_page,
+            "sort": sort_enum,
+            "direction": "DESC",
+        }
+        if filters and filters.gender in _GENDER_TO_STASHDB_ENUM:
+            query_input["gender"] = _GENDER_TO_STASHDB_ENUM[filters.gender]
+
+        try:
+            data = await self._graphql(_QUERY_PERFORMERS_TEMPLATE, {"input": query_input})
+        except RuntimeError:
+            # Fallback if a custom Stash-Box endpoint uses a stricter or older PerformerQueryInput schema
+            data = await self._graphql(
+                _TRENDING_PERFORMERS_FALLBACK_QUERY,
+                {"page": page, "perPage": per_page},
+            )
         block = data.get("queryPerformers") or {}
-        performers = block.get("performers") or []
-        return [
-            self._to_search_result(p)
-            for p in performers
-            if isinstance(p, dict) and p.get("id") and p.get("name")
-        ]
+        return [p for p in (block.get("performers") or []) if isinstance(p, dict) and p.get("id") and p.get("name")]
+
+    async def get_trending(
+        self,
+        page: int = 1,
+        filters: DiscoverFilters | None = None,
+    ) -> list[ProviderSearchResult]:
+        safe_page = max(1, min(int(page), 20))
+        has_selective_filters = bool(
+            filters
+            and (
+                filters.gender != "any"
+                or filters.min_age is not None
+                or filters.max_age is not None
+                or (filters.min_scenes is not None and filters.min_scenes > 0)
+            )
+        )
+        per_page = 40 if has_selective_filters else 24
+        max_pages = 3 if has_selective_filters else 1
+        target_count = 24
+
+        collected: list[ProviderSearchResult] = []
+        seen_ids: set[str] = set()
+
+        for offset in range(max_pages):
+            req_page = safe_page + offset
+            if req_page > 20:
+                break
+            performers = await self._query_performers_page(
+                page=req_page,
+                per_page=per_page,
+                filters=filters,
+            )
+            if not performers:
+                break
+
+            for perf in performers:
+                card = self._to_search_result(perf)
+                if card.external_id in seen_ids:
+                    continue
+                seen_ids.add(card.external_id)
+                if filters is not None and not filters.matches_card(card):
+                    continue
+                collected.append(card)
+                if len(collected) >= target_count:
+                    return collected
+
+        return collected
 
     async def get_profile(self, external_id: str) -> ProviderProfile | None:
         clean_id = str(external_id or "").strip()
@@ -251,6 +353,8 @@ class StashDBProvider(MetadataProvider):
         if entry.get("career_start_year"):
             end = entry.get("career_end_year") or "present"
             bio_parts.append(f"Active {entry['career_start_year']}–{end}.")
+        if entry.get("scene_count") is not None:
+            bio_parts.append(f"{int(entry['scene_count']):,} cataloged scenes.")
         if entry.get("country"):
             bio_parts.append(f"Origin: {entry['country']}.")
 
@@ -271,5 +375,7 @@ class StashDBProvider(MetadataProvider):
                 "career_start_year": entry.get("career_start_year"),
                 "career_end_year": entry.get("career_end_year"),
                 "disambiguation": entry.get("disambiguation"),
+                "gender": normalize_gender_value(entry.get("gender")),
+                "scene_count": entry.get("scene_count"),
             },
         )

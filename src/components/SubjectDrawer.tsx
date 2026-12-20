@@ -3,15 +3,21 @@ import { ExternalLink, Heart, Plus, Trash2, X } from 'lucide-react';
 import type { Person } from '../types/centerfold';
 
 const EXTERNAL_PROVIDERS = [
+  { value: 'instagram', label: 'Instagram' },
+  { value: 'twitter', label: 'X / Twitter' },
+  { value: 'tiktok', label: 'TikTok' },
+  { value: 'reddit', label: 'Reddit' },
+  { value: 'youtube', label: 'YouTube' },
+  { value: 'redgifs', label: 'RedGifs' },
+  { value: 'patreon', label: 'Patreon' },
+  { value: 'onlyfans', label: 'OnlyFans' },
+  { value: 'bluesky', label: 'Bluesky' },
+  { value: 'threads', label: 'Threads' },
   { value: 'stashdb_id', label: 'StashDB ID' },
   { value: 'stash_id', label: 'Stash Local ID' },
   { value: 'whisparr_id', label: 'Whisparr ID' },
   { value: 'babepedia_slug', label: 'Babepedia Slug' },
   { value: 'tmdb_id', label: 'TMDB ID' },
-  { value: 'instagram', label: 'Instagram' },
-  { value: 'twitter', label: 'X / Twitter' },
-  { value: 'onlyfans', label: 'OnlyFans' },
-  { value: 'patreon', label: 'Patreon' },
 ];
 
 function isSafeExternalUrl(url: string | null): boolean {

@@ -17,10 +17,12 @@ from urllib.parse import quote, unquote, urlencode, urljoin, urlparse
 
 from app.providers._http import AsyncHtmlRequestFn, request_html
 from app.providers.base import (
+    DiscoverFilters,
     ExternalIdRef,
     MetadataProvider,
     ProviderProfile,
     ProviderSearchResult,
+    compute_age_from_birthdate,
 )
 from app.providers.config_store import ProviderConfigStore
 
@@ -969,8 +971,31 @@ class BabepediaProvider(MetadataProvider):
             self._write_cache(sig, html=html, final_url=final_url)
             return html, final_url
 
-    async def search(self, name: str, limit: int = 20) -> list[ProviderSearchResult]:
+    def _apply_cached_profile_meta(self, card: ProviderSearchResult) -> ProviderSearchResult:
+        card.gender = "female"
+        if card.age is None and card.external_id:
+            try:
+                slug = _sanitize_slug_input(card.external_id)
+                profile_url = f"{BABEPEDIA_BASE_URL}/babe/{quote(slug, safe='_-')}"
+                cached = self._read_cache(profile_url)
+                if cached is not None:
+                    prof = parse_profile_html(cached[0], requested_slug=slug, final_url=cached[1])
+                    if prof and prof.birthdate:
+                        card.birthdate = prof.birthdate
+                        card.age = compute_age_from_birthdate(prof.birthdate)
+            except Exception:
+                pass
+        return card
+
+    async def search(
+        self,
+        name: str,
+        limit: int = 20,
+        filters: DiscoverFilters | None = None,
+    ) -> list[ProviderSearchResult]:
         if not self.is_enabled():
+            return []
+        if filters and filters.gender not in ("any", "female"):
             return []
         query = (name or "").strip()
         if not query:
@@ -979,7 +1004,13 @@ class BabepediaProvider(MetadataProvider):
             BABEPEDIA_SEARCH_URL,
             params={"search_term_string": query},
         )
-        return parse_search_html(html, final_url=final_url, limit=limit)
+        cards = [
+            self._apply_cached_profile_meta(c)
+            for c in parse_search_html(html, final_url=final_url, limit=limit)
+        ]
+        if filters is not None:
+            cards = [c for c in cards if filters.matches_card(c)]
+        return cards[:limit]
 
     async def get_profile(self, external_id: str) -> ProviderProfile | None:
         if not self.is_enabled():
@@ -989,8 +1020,20 @@ class BabepediaProvider(MetadataProvider):
         html, final_url = await self._fetch_html(url)
         return parse_profile_html(html, requested_slug=slug, final_url=final_url)
 
-    async def get_trending(self, page: int = 1) -> list[ProviderSearchResult]:
+    async def get_trending(
+        self,
+        page: int = 1,
+        filters: DiscoverFilters | None = None,
+    ) -> list[ProviderSearchResult]:
         if not self.is_enabled():
             return []
+        if filters and filters.gender not in ("any", "female"):
+            return []
         html, _ = await self._fetch_html(BABEPEDIA_TRENDING_URL)
-        return parse_trending_html(html, page=page, per_page=24)
+        cards = [
+            self._apply_cached_profile_meta(c)
+            for c in parse_trending_html(html, page=page, per_page=24)
+        ]
+        if filters is not None:
+            cards = [c for c in cards if filters.matches_card(c)]
+        return cards

@@ -18,7 +18,7 @@ export function AddSubjectModal({ open, onClose, onCreate }: AddSubjectModalProp
   const [country, setCountry] = useState('');
   const [bio, setBio] = useState('');
   const [aliasesRaw, setAliasesRaw] = useState('');
-  const [extProvider, setExtProvider] = useState('tmdb_id');
+  const [extProvider, setExtProvider] = useState('instagram');
   const [extValue, setExtValue] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -130,32 +130,43 @@ export function AddSubjectModal({ open, onClose, onCreate }: AddSubjectModalProp
             />
           </div>
 
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div>
-              <label className="block text-xs font-medium text-zinc-400">Initial External Provider</label>
-              <select
-                value={extProvider}
-                onChange={(e) => setExtProvider(e.target.value)}
-                className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#09090B] px-3 py-2 text-sm text-zinc-100 focus:border-rose-600 focus:outline-none"
-              >
-                <option value="tmdb_id">TMDB ID (tmdb_id)</option>
-                <option value="stashdb_id">StashDB ID (stashdb_id)</option>
-                <option value="stash_id">Stash Local ID (stash_id)</option>
-                <option value="whisparr_id">Whisparr ID (whisparr_id)</option>
-                <option value="babepedia_slug">Babepedia Slug (babepedia_slug)</option>
-                <option value="instagram">Instagram Handle (instagram)</option>
-              </select>
+          <div className="space-y-1.5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-zinc-400">Initial External Provider</label>
+                <select
+                  value={extProvider}
+                  onChange={(e) => setExtProvider(e.target.value)}
+                  className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#09090B] px-3 py-2 text-sm text-zinc-100 focus:border-rose-600 focus:outline-none"
+                >
+                  <option value="instagram">Instagram Handle (instagram)</option>
+                  <option value="twitter">X / Twitter Handle (twitter)</option>
+                  <option value="tiktok">TikTok Handle (tiktok)</option>
+                  <option value="reddit">Reddit User or Sub (reddit)</option>
+                  <option value="youtube">YouTube Channel (youtube)</option>
+                  <option value="redgifs">RedGifs User (redgifs)</option>
+                  <option value="patreon">Patreon Creator (patreon)</option>
+                  <option value="tmdb_id">TMDB ID (tmdb_id)</option>
+                  <option value="stashdb_id">StashDB ID (stashdb_id)</option>
+                  <option value="stash_id">Stash Local ID (stash_id)</option>
+                  <option value="whisparr_id">Whisparr ID (whisparr_id)</option>
+                  <option value="babepedia_slug">Babepedia Slug (babepedia_slug)</option>
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-zinc-400">Handle, URL, or ID</label>
+                <input
+                  type="text"
+                  value={extValue}
+                  onChange={(e) => setExtValue(e.target.value)}
+                  placeholder="e.g. @username or ID"
+                  className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#09090B] px-3 py-2 font-mono text-sm text-zinc-100 placeholder:font-sans placeholder:text-zinc-600 focus:border-rose-600 focus:outline-none"
+                />
+              </div>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-zinc-400">External ID Value</label>
-              <input
-                type="text"
-                value={extValue}
-                onChange={(e) => setExtValue(e.target.value)}
-                placeholder="Optional ID or slug"
-                className="mt-1.5 w-full rounded-lg border border-zinc-800 bg-[#09090B] px-3 py-2 font-mono text-sm text-zinc-100 placeholder:font-sans placeholder:text-zinc-600 focus:border-rose-600 focus:outline-none"
-              />
-            </div>
+            <p className="text-[11px] text-zinc-500">
+              Social handles automatically set up a ready-to-run download source on the subject&apos;s profile.
+            </p>
           </div>
 
           <div>

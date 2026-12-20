@@ -105,7 +105,16 @@ class _FakeDownloadRunner(DownloadRunner):
         self.fail_first_n = fail_first_n
         self.calls = 0
 
-    def run(self, *, job_id: str, url: str, tool: str, log_callback=None) -> DownloadRunOutcome:  # type: ignore[override]
+    def run(
+        self,
+        *,
+        job_id: str,
+        url: str,
+        tool: str,
+        profile=None,
+        max_items_override=None,
+        log_callback=None,
+    ) -> DownloadRunOutcome:  # type: ignore[override]
         self.calls += 1
         staging_dir = self.storage.resolve_inbox_job_dir(job_id)
         if self.calls <= self.fail_first_n:

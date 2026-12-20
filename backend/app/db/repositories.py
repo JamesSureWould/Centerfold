@@ -1480,3 +1480,561 @@ class JobRepository:
             "finished_at": row["finished_at"],
             "logs": logs,
         }
+
+
+class ScheduleRepository:
+    """Parameterized SQLite repository for recurring per-person, per-source, or URL download schedules."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    @staticmethod
+    def _now_iso() -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    @staticmethod
+    def _future_iso(minutes: int) -> str:
+        dt = datetime.now(timezone.utc) + timedelta(minutes=max(15, int(minutes)))
+        return dt.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    @staticmethod
+    def _serialize(row: sqlite3.Row) -> dict[str, Any]:
+        row_keys = set(row.keys())
+        return {
+            "id": int(row["id"]),
+            "name": str(row["name"]),
+            "scope_type": str(row["scope_type"]),
+            "person_id": int(row["person_id"]) if row["person_id"] is not None else None,
+            "person_name": str(row["person_name"]) if "person_name" in row_keys and row["person_name"] else None,
+            "source_slug": str(row["source_slug"]) if row["source_slug"] else None,
+            "urls": json.loads(row["urls_json"] or "[]"),
+            "tool": str(row["tool"] or "auto"),
+            "interval_minutes": int(row["interval_minutes"]),
+            "max_items_override": int(row["max_items_override"]) if row["max_items_override"] is not None else None,
+            "enabled": bool(row["enabled"]),
+            "last_run_at": row["last_run_at"],
+            "next_run_at": row["next_run_at"],
+            "last_status": row["last_status"],
+            "last_job_ids": json.loads(row["last_job_ids_json"] or "[]"),
+            "last_error": row["last_error"],
+            "created_at": row["created_at"],
+            "updated_at": row["updated_at"],
+        }
+
+    def list_schedules(self, *, person_id: int | None = None) -> list[dict[str, Any]]:
+        with self.db.transaction() as conn:
+            if person_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT s.*, p.display_name AS person_name
+                    FROM download_schedules s
+                    LEFT JOIN people p ON p.id = s.person_id
+                    WHERE s.person_id = ?
+                    ORDER BY s.enabled DESC, s.id DESC
+                    """,
+                    (person_id,),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT s.*, p.display_name AS person_name
+                    FROM download_schedules s
+                    LEFT JOIN people p ON p.id = s.person_id
+                    ORDER BY s.enabled DESC, s.id DESC
+                    """
+                ).fetchall()
+            return [self._serialize(r) for r in rows]
+
+    def get_schedule(self, schedule_id: int) -> dict[str, Any]:
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT s.*, p.display_name AS person_name
+                FROM download_schedules s
+                LEFT JOIN people p ON p.id = s.person_id
+                WHERE s.id = ?
+                """,
+                (schedule_id,),
+            ).fetchone()
+            if row is None:
+                raise EntityNotFoundError(f"Download schedule {schedule_id} not found.")
+            return self._serialize(row)
+
+    def create_schedule(
+        self,
+        *,
+        name: str,
+        scope_type: str,
+        person_id: int | None = None,
+        source_slug: str | None = None,
+        urls: list[str] | None = None,
+        tool: str = "auto",
+        interval_minutes: int = 1440,
+        max_items_override: int | None = None,
+        enabled: bool = True,
+    ) -> dict[str, Any]:
+        clean_name = name.strip()
+        if not clean_name:
+            raise ValueError("Schedule name cannot be empty.")
+        if scope_type not in ("person", "source", "url"):
+            raise ValueError("scope_type must be 'person', 'source', or 'url'.")
+        if tool not in ("auto", "gallery-dl", "yt-dlp"):
+            raise ValueError("tool must be 'auto', 'gallery-dl', or 'yt-dlp'.")
+        safe_interval = max(15, min(int(interval_minutes), 43200))
+        safe_max = max(1, min(int(max_items_override), 10000)) if max_items_override is not None else None
+        clean_source = source_slug.strip().lower() if source_slug and source_slug.strip() else None
+        clean_urls = [u.strip() for u in (urls or []) if u and u.strip()]
+
+        if scope_type == "person" and person_id is None:
+            raise ValueError("person_id is required for a person-scoped schedule.")
+        if scope_type == "source" and not clean_source:
+            raise ValueError("source_slug is required for a source-scoped schedule.")
+        if scope_type == "url" and not clean_urls:
+            raise ValueError("At least one URL is required for a URL-scoped schedule.")
+
+        now = self._now_iso()
+        next_run = self._future_iso(safe_interval) if enabled else None
+
+        with self.db.transaction() as conn:
+            if person_id is not None:
+                exists = conn.execute("SELECT 1 FROM people WHERE id = ?", (person_id,)).fetchone()
+                if exists is None:
+                    raise EntityNotFoundError(f"Person {person_id} not found.")
+            cur = conn.execute(
+                """
+                INSERT INTO download_schedules (
+                    name, scope_type, person_id, source_slug, urls_json,
+                    tool, interval_minutes, max_items_override, enabled,
+                    next_run_at, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    clean_name[:120],
+                    scope_type,
+                    person_id,
+                    clean_source,
+                    json.dumps(clean_urls),
+                    tool,
+                    safe_interval,
+                    safe_max,
+                    1 if enabled else 0,
+                    next_run,
+                    now,
+                    now,
+                ),
+            )
+            schedule_id = int(cur.lastrowid)
+        return self.get_schedule(schedule_id)
+
+    def update_schedule(self, schedule_id: int, updates: dict[str, Any]) -> dict[str, Any]:
+        current = self.get_schedule(schedule_id)
+        name = str(updates.get("name", current["name"])).strip()
+        if not name:
+            raise ValueError("Schedule name cannot be empty.")
+        scope_type = str(updates.get("scope_type", current["scope_type"]))
+        if scope_type not in ("person", "source", "url"):
+            raise ValueError("scope_type must be 'person', 'source', or 'url'.")
+        person_id = updates["person_id"] if "person_id" in updates else current["person_id"]
+        raw_src = updates["source_slug"] if "source_slug" in updates else current["source_slug"]
+        source_slug = str(raw_src).strip().lower() if raw_src and str(raw_src).strip() else None
+        raw_urls = updates["urls"] if "urls" in updates else current["urls"]
+        urls = [str(u).strip() for u in (raw_urls or []) if str(u).strip()]
+        tool = str(updates.get("tool", current["tool"]))
+        if tool not in ("auto", "gallery-dl", "yt-dlp"):
+            raise ValueError("tool must be 'auto', 'gallery-dl', or 'yt-dlp'.")
+        interval_minutes = max(15, min(int(updates.get("interval_minutes", current["interval_minutes"])), 43200))
+        raw_max = updates["max_items_override"] if "max_items_override" in updates else current["max_items_override"]
+        max_items_override = max(1, min(int(raw_max), 10000)) if raw_max is not None else None
+        enabled = bool(updates["enabled"]) if "enabled" in updates else bool(current["enabled"])
+
+        if scope_type == "person" and person_id is None:
+            raise ValueError("person_id is required for a person-scoped schedule.")
+        if scope_type == "source" and not source_slug:
+            raise ValueError("source_slug is required for a source-scoped schedule.")
+        if scope_type == "url" and not urls:
+            raise ValueError("At least one URL is required for a URL-scoped schedule.")
+
+        next_run = current["next_run_at"]
+        if not enabled:
+            next_run = None
+        elif next_run is None or "interval_minutes" in updates or (not current["enabled"] and enabled):
+            next_run = self._future_iso(interval_minutes)
+
+        now = self._now_iso()
+        with self.db.transaction() as conn:
+            if person_id is not None:
+                if not conn.execute("SELECT 1 FROM people WHERE id = ?", (person_id,)).fetchone():
+                    raise EntityNotFoundError(f"Person {person_id} not found.")
+            conn.execute(
+                """
+                UPDATE download_schedules
+                SET name = ?, scope_type = ?, person_id = ?, source_slug = ?,
+                    urls_json = ?, tool = ?, interval_minutes = ?,
+                    max_items_override = ?, enabled = ?, next_run_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    name[:120],
+                    scope_type,
+                    person_id,
+                    source_slug,
+                    json.dumps(urls),
+                    tool,
+                    interval_minutes,
+                    max_items_override,
+                    1 if enabled else 0,
+                    next_run,
+                    now,
+                    schedule_id,
+                ),
+            )
+        return self.get_schedule(schedule_id)
+
+    def delete_schedule(self, schedule_id: int) -> None:
+        with self.db.transaction() as conn:
+            cur = conn.execute("DELETE FROM download_schedules WHERE id = ?", (schedule_id,))
+            if cur.rowcount == 0:
+                raise EntityNotFoundError(f"Download schedule {schedule_id} not found.")
+
+    def list_due_schedules(self, *, now_iso: str | None = None) -> list[dict[str, Any]]:
+        cutoff = now_iso or self._now_iso()
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT s.*, p.display_name AS person_name
+                FROM download_schedules s
+                LEFT JOIN people p ON p.id = s.person_id
+                WHERE s.enabled = 1
+                  AND (s.next_run_at IS NULL OR s.next_run_at <= ?)
+                ORDER BY s.next_run_at ASC, s.id ASC
+                """,
+                (cutoff,),
+            ).fetchall()
+            return [self._serialize(r) for r in rows]
+
+    def record_run(
+        self,
+        schedule_id: int,
+        *,
+        status: str,
+        job_ids: list[str] | None = None,
+        error: str | None = None,
+    ) -> dict[str, Any]:
+        current = self.get_schedule(schedule_id)
+        now = self._now_iso()
+        next_run = self._future_iso(int(current["interval_minutes"])) if current["enabled"] else None
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE download_schedules
+                SET last_run_at = ?,
+                    next_run_at = ?,
+                    last_status = ?,
+                    last_job_ids_json = ?,
+                    last_error = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    now,
+                    next_run,
+                    status,
+                    json.dumps(job_ids or []),
+                    error,
+                    now,
+                    schedule_id,
+                ),
+            )
+        return self.get_schedule(schedule_id)
+
+
+class TagRepository:
+    """Parameterized SQLite repository for unified tags synced from local media, Stash, sidecars, and metadata providers."""
+
+    def __init__(self, db: Database) -> None:
+        self.db = db
+
+    @staticmethod
+    def _now_iso() -> str:
+        return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+
+    def upsert_tag(
+        self,
+        *,
+        name: str,
+        source: str = "local",
+        external_id: str | None = None,
+        description: str = "",
+        aliases: list[str] | None = None,
+        category: str | None = None,
+        external_scene_count: int = 0,
+        external_performer_count: int = 0,
+    ) -> tuple[int, bool]:
+        """Insert or enrich a normalized tag. Returns (tag_id, created)."""
+        clean = normalize_tag(name)
+        if not clean:
+            raise ValueError("Tag name cannot be empty.")
+        tag_slug = slugify(clean)
+        clean_aliases = sorted(
+            {
+                normalize_tag(a)
+                for a in (aliases or [])
+                if normalize_tag(a) and normalize_tag(a) != clean
+            }
+        )[:24]
+        now = self._now_iso()
+
+        with self.db.transaction() as conn:
+            existing = conn.execute(
+                "SELECT * FROM tags WHERE slug = ? OR name = ? LIMIT 1",
+                (tag_slug, clean),
+            ).fetchone()
+            if existing is None:
+                cur = conn.execute(
+                    """
+                    INSERT INTO tags (
+                        name, slug, source, external_id, description, aliases_json,
+                        category, external_scene_count, external_performer_count, updated_at
+                    )
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        clean,
+                        tag_slug,
+                        source,
+                        external_id,
+                        description.strip()[:500],
+                        json.dumps(clean_aliases),
+                        category.strip()[:64] if category and category.strip() else None,
+                        max(0, int(external_scene_count)),
+                        max(0, int(external_performer_count)),
+                        now,
+                    ),
+                )
+                return int(cur.lastrowid), True
+
+            tag_id = int(existing["id"])
+            existing_aliases = set(json.loads(existing["aliases_json"] or "[]"))
+            merged_aliases = sorted((existing_aliases | set(clean_aliases)) - {clean})[:24]
+            next_desc = description.strip()[:500] if description.strip() else str(existing["description"] or "")
+            next_source = str(existing["source"] or "local")
+            if next_source == "local" and source != "local":
+                next_source = source
+            next_ext_id = external_id or existing["external_id"]
+            next_cat = (
+                category.strip()[:64]
+                if category and category.strip()
+                else existing["category"]
+            )
+            next_scenes = max(int(existing["external_scene_count"] or 0), max(0, int(external_scene_count)))
+            next_perfs = max(int(existing["external_performer_count"] or 0), max(0, int(external_performer_count)))
+
+            conn.execute(
+                """
+                UPDATE tags
+                SET source = ?,
+                    external_id = ?,
+                    description = ?,
+                    aliases_json = ?,
+                    category = ?,
+                    external_scene_count = ?,
+                    external_performer_count = ?,
+                    updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    next_source,
+                    next_ext_id,
+                    next_desc,
+                    json.dumps(merged_aliases),
+                    next_cat,
+                    next_scenes,
+                    next_perfs,
+                    now,
+                    tag_id,
+                ),
+            )
+            return tag_id, False
+
+    def link_person_tag(self, person_id: int, tag_id: int, *, source: str = "local") -> bool:
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO person_tags (person_id, tag_id, source)
+                VALUES (?, ?, ?)
+                """,
+                (person_id, tag_id, source),
+            )
+            return cur.rowcount > 0
+
+    def link_media_tag(self, media_id: int, tag_id: int) -> bool:
+        with self.db.transaction() as conn:
+            cur = conn.execute(
+                """
+                INSERT OR IGNORE INTO media_tags (media_id, tag_id)
+                VALUES (?, ?)
+                """,
+                (media_id, tag_id),
+            )
+            return cur.rowcount > 0
+
+    def delete_tag(self, tag_id: int) -> None:
+        with self.db.transaction() as conn:
+            cur = conn.execute("DELETE FROM tags WHERE id = ?", (tag_id,))
+            if cur.rowcount == 0:
+                raise EntityNotFoundError(f"Tag {tag_id} not found.")
+
+    def list_hub_tags(
+        self,
+        *,
+        source: str | None = None,
+        q: str | None = None,
+        sort_by: str = "count",
+        limit: int = 200,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if source and source.strip().lower() != "all":
+            clauses.append("t.source = ?")
+            params.append(source.strip().lower())
+        if q and q.strip():
+            term = f"%{q.strip().lower()}%"
+            clauses.append(
+                "(LOWER(t.name) LIKE ? OR LOWER(COALESCE(t.description, '')) LIKE ? OR LOWER(COALESCE(t.aliases_json, '')) LIKE ?)"
+            )
+            params.extend([term, term, term])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        if sort_by == "name":
+            order_sql = "ORDER BY t.name ASC"
+        elif sort_by == "stash_scenes":
+            order_sql = "ORDER BY t.external_scene_count DESC, local_media_count DESC, t.name ASC"
+        else:
+            order_sql = "ORDER BY (local_media_count + local_people_count) DESC, t.external_scene_count DESC, t.name ASC"
+
+        safe_limit = max(1, min(int(limit), 500))
+        params.append(safe_limit)
+
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT
+                    t.id,
+                    t.name,
+                    t.slug,
+                    COALESCE(t.source, 'local') AS source,
+                    t.external_id,
+                    COALESCE(t.description, '') AS description,
+                    COALESCE(t.aliases_json, '[]') AS aliases_json,
+                    t.category,
+                    COALESCE(t.external_scene_count, 0) AS external_scene_count,
+                    COALESCE(t.external_performer_count, 0) AS external_performer_count,
+                    t.created_at,
+                    t.updated_at,
+                    (SELECT COUNT(*) FROM media_tags mt WHERE mt.tag_id = t.id) AS local_media_count,
+                    (SELECT COUNT(*) FROM person_tags pt WHERE pt.tag_id = t.id) AS local_people_count
+                FROM tags t
+                {where_sql}
+                {order_sql}
+                LIMIT ?
+                """,
+                params,
+            ).fetchall()
+
+            return [
+                {
+                    "id": int(r["id"]),
+                    "name": str(r["name"]),
+                    "slug": str(r["slug"]),
+                    "source": str(r["source"]),
+                    "external_id": r["external_id"],
+                    "description": str(r["description"] or ""),
+                    "aliases": json.loads(r["aliases_json"] or "[]"),
+                    "category": r["category"],
+                    "local_media_count": int(r["local_media_count"] or 0),
+                    "local_people_count": int(r["local_people_count"] or 0),
+                    "external_scene_count": int(r["external_scene_count"] or 0),
+                    "external_performer_count": int(r["external_performer_count"] or 0),
+                    "created_at": r["created_at"],
+                    "updated_at": r["updated_at"],
+                }
+                for r in rows
+            ]
+
+    def get_tag_detail(
+        self,
+        tag_slug: str,
+        *,
+        media_repo: MediaRepository,
+        people_repo: PeopleRepository,
+        limit: int = 48,
+    ) -> dict[str, Any]:
+        norm = normalize_tag(tag_slug)
+        slug = slugify(norm)
+        with self.db.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT
+                    t.id,
+                    t.name,
+                    t.slug,
+                    COALESCE(t.source, 'local') AS source,
+                    t.external_id,
+                    COALESCE(t.description, '') AS description,
+                    COALESCE(t.aliases_json, '[]') AS aliases_json,
+                    t.category,
+                    COALESCE(t.external_scene_count, 0) AS external_scene_count,
+                    COALESCE(t.external_performer_count, 0) AS external_performer_count,
+                    t.created_at,
+                    t.updated_at,
+                    (SELECT COUNT(*) FROM media_tags mt WHERE mt.tag_id = t.id) AS local_media_count,
+                    (SELECT COUNT(*) FROM person_tags pt WHERE pt.tag_id = t.id) AS local_people_count
+                FROM tags t
+                WHERE t.slug = ? OR t.name = ?
+                LIMIT 1
+                """,
+                (slug, norm),
+            ).fetchone()
+            if row is None:
+                raise EntityNotFoundError(f"Tag '{tag_slug}' not found.")
+
+            tag_id = int(row["id"])
+            person_rows = conn.execute(
+                """
+                SELECT person_id
+                FROM person_tags
+                WHERE tag_id = ?
+                ORDER BY created_at DESC
+                LIMIT ?
+                """,
+                (tag_id, max(1, min(limit, 100))),
+            ).fetchall()
+            person_ids = [int(pr["person_id"]) for pr in person_rows]
+
+        media_page = media_repo.list_media_paginated(tag=str(row["name"]), page=1, page_size=limit)
+        people = [people_repo.get_person(pid) for pid in person_ids]
+
+        return {
+            "tag": {
+                "id": tag_id,
+                "name": str(row["name"]),
+                "slug": str(row["slug"]),
+                "source": str(row["source"]),
+                "external_id": row["external_id"],
+                "description": str(row["description"] or ""),
+                "aliases": json.loads(row["aliases_json"] or "[]"),
+                "category": row["category"],
+                "local_media_count": int(row["local_media_count"] or 0),
+                "local_people_count": int(row["local_people_count"] or 0),
+                "external_scene_count": int(row["external_scene_count"] or 0),
+                "external_performer_count": int(row["external_performer_count"] or 0),
+                "created_at": row["created_at"],
+                "updated_at": row["updated_at"],
+            },
+            "people": people,
+            "media": media_page["items"],
+            "media_total": media_page["total"],
+        }
+

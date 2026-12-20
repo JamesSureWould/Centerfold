@@ -51,12 +51,24 @@ class Settings(BaseSettings):
         return self.config_dir / "providers.json"
 
     @property
+    def discover_boards_path(self) -> Path:
+        return self.config_dir / "discover_boards.json"
+
+    @property
     def integrations_config_path(self) -> Path:
         return self.config_dir / "integrations.json"
 
     @property
+    def download_profiles_path(self) -> Path:
+        return self.config_dir / "download_profiles.json"
+
+    @property
     def cache_dir(self) -> Path:
         return self.config_dir / "cache"
+
+    @property
+    def archives_dir(self) -> Path:
+        return self.cache_dir / "archives"
 
     @property
     def thumbnails_dir(self) -> Path:

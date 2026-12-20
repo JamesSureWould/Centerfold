@@ -294,6 +294,56 @@ export interface SystemLayoutResponse {
 // ---------------------------------------------------------------------------
 
 export type DiscoverCategory = 'all' | 'celebs' | 'models' | 'adult' | 'reddit';
+export type DiscoverProviderKey = 'tmdb' | 'babepedia' | 'stashdb' | 'reddit';
+export type DiscoverGenderFilter = 'any' | 'female' | 'male' | 'non_binary';
+export type DiscoverSort = 'trending' | 'newest' | 'scene_count' | 'upvotes';
+export type RedditTimeframe = 'day' | 'week' | 'month' | 'year';
+
+export interface DiscoverFilterState {
+  providers: DiscoverProviderKey[];
+  gender: DiscoverGenderFilter;
+  min_age: number | null;
+  max_age: number | null;
+  min_scenes: number | null;
+  min_upvotes: number | null;
+  reddit_timeframe: RedditTimeframe | null;
+  subreddits: string[];
+  sort_by: DiscoverSort | null;
+}
+
+export interface DiscoverBoard {
+  id: string;
+  name: string;
+  description: string;
+  providers: DiscoverProviderKey[];
+  gender: DiscoverGenderFilter;
+  min_age: number | null;
+  max_age: number | null;
+  min_scenes: number | null;
+  min_upvotes: number | null;
+  reddit_timeframe: RedditTimeframe | null;
+  subreddits: string[];
+  sort_by: DiscoverSort | null;
+  hide_followed: boolean;
+  is_preset: boolean;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DiscoverBoardPayload {
+  name: string;
+  description?: string;
+  providers?: DiscoverProviderKey[];
+  gender?: DiscoverGenderFilter;
+  min_age?: number | null;
+  max_age?: number | null;
+  min_scenes?: number | null;
+  min_upvotes?: number | null;
+  reddit_timeframe?: RedditTimeframe | null;
+  subreddits?: string[];
+  sort_by?: DiscoverSort | null;
+  hide_followed?: boolean;
+}
 
 export interface ProviderMeta {
   provider_key: string;
@@ -320,6 +370,10 @@ export interface DiscoverCard {
   score: number | null;
   resolved_provider: string | null;
   resolved_external_id: string | null;
+  gender?: string | null;
+  birthdate?: string | null;
+  age?: number | null;
+  scene_count?: number | null;
   in_library: boolean;
   is_followed: boolean;
   local_person_id: number | null;
@@ -389,6 +443,7 @@ export interface DiscoverFollowResponse {
   folder_path: string;
   avatar_imported: boolean;
   queued_jobs: JobRecord[];
+  auto_created_schedules?: DownloadSchedule[];
 }
 
 export interface ProvidersConfigResponse {
@@ -557,4 +612,135 @@ export interface WhisparrActionResponse {
   status: WhisparrPerformerStatusResponse;
 }
 
+// ---------------------------------------------------------------------------
+// Per-Source Download Settings, Download Scheduler & Multi-Source Tags Hub
+// ---------------------------------------------------------------------------
 
+export type DownloadMediaFilter = 'all' | 'images' | 'videos';
+
+export interface DownloadSourceProfile {
+  slug: string;
+  display_name: string;
+  domains: string[];
+  enabled: boolean;
+  preferred_tool: DownloadTool;
+  max_items: number | null;
+  sleep_request_sec: number;
+  media_filter: DownloadMediaFilter;
+  use_archive: boolean;
+  max_filesize_mb: number | null;
+  notes: string;
+  is_builtin: boolean;
+  updated_at: string;
+}
+
+export interface DownloadSourceProfilePayload {
+  slug?: string | null;
+  display_name: string;
+  domains: string[];
+  enabled: boolean;
+  preferred_tool: DownloadTool;
+  max_items: number | null;
+  sleep_request_sec: number;
+  media_filter: DownloadMediaFilter;
+  use_archive: boolean;
+  max_filesize_mb: number | null;
+  notes: string;
+}
+
+export type DownloadScheduleScope = 'person' | 'source' | 'url';
+
+export interface DownloadSchedule {
+  id: number;
+  name: string;
+  scope_type: DownloadScheduleScope;
+  person_id: number | null;
+  person_name: string | null;
+  source_slug: string | null;
+  urls: string[];
+  tool: DownloadTool;
+  interval_minutes: number;
+  max_items_override: number | null;
+  enabled: boolean;
+  last_run_at: string | null;
+  next_run_at: string | null;
+  last_status: string | null;
+  last_job_ids: string[];
+  last_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface DownloadSchedulePayload {
+  name: string;
+  scope_type: DownloadScheduleScope;
+  person_id?: number | null;
+  source_slug?: string | null;
+  urls?: string[];
+  tool?: DownloadTool;
+  interval_minutes: number;
+  max_items_override?: number | null;
+  enabled?: boolean;
+}
+
+export interface ScheduleRunResponse {
+  schedule: DownloadSchedule;
+  queued_jobs: JobRecord[];
+  message: string;
+}
+
+export interface PersonDownloadSourcesSyncResponse {
+  person_id: number;
+  created_count: number;
+  created_schedules: DownloadSchedule[];
+  schedules: DownloadSchedule[];
+}
+
+export interface HubTag {
+  id: number;
+  name: string;
+  slug: string;
+  source: string;
+  external_id: string | null;
+  description: string;
+  aliases: string[];
+  category: string | null;
+  local_media_count: number;
+  local_people_count: number;
+  external_scene_count: number;
+  external_performer_count: number;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+export interface HubTagCreatePayload {
+  name: string;
+  description?: string;
+  category?: string | null;
+  aliases?: string[];
+}
+
+export interface TagDetailResponse {
+  tag: HubTag;
+  people: Person[];
+  media: MediaItem[];
+  media_total: number;
+}
+
+export type TagSyncSource = 'all' | 'stash' | 'sidecar' | 'stashdb';
+
+export interface TagSyncSourceResult {
+  source: string;
+  ok: boolean;
+  imported: number;
+  updated: number;
+  links_added: number;
+  message: string;
+}
+
+export interface TagsSyncResponse {
+  total_imported: number;
+  total_updated: number;
+  total_links_added: number;
+  results: TagSyncSourceResult[];
+}

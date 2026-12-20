@@ -11,17 +11,21 @@ from app.db.repositories import (
     DuplicateEntityError,
     MediaRepository,
     PeopleRepository,
+    ScheduleRepository,
     normalize_alias,
 )
 from app.providers._http import fetch_image_bytes
 from app.providers.base import (
+    DiscoverFilters,
     ExternalIdRef,
     ProviderProfile,
     ProviderRegistry,
     ProviderSearchResult,
 )
+from app.services.download_profiles import DownloadProfilesStore
 from app.services.downloader import InvalidDownloadUrlError, validate_download_url
 from app.services.media_processor import MediaProcessor
+from app.services.person_sources import sync_person_download_sources
 from app.services.worker import BackgroundWorker
 from app.storage import StorageManager, safe_resolve, sanitize_filename, sanitize_path_segment
 
@@ -57,6 +61,8 @@ class DiscoveryService:
         media_repo: MediaRepository,
         processor: MediaProcessor,
         worker: BackgroundWorker | None = None,
+        schedules_repo: ScheduleRepository | None = None,
+        download_profiles: DownloadProfilesStore | None = None,
         portrait_fetcher: PortraitFetcher | None = None,
     ) -> None:
         self.registry = registry
@@ -65,6 +71,8 @@ class DiscoveryService:
         self.media_repo = media_repo
         self.processor = processor
         self.worker = worker
+        self.schedules_repo = schedules_repo
+        self.download_profiles = download_profiles
         self._portrait_fetcher = portrait_fetcher
 
     def _build_local_lookup(self) -> tuple[dict[tuple[str, str], dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -145,8 +153,13 @@ class DiscoveryService:
         category: str = "all",
         page: int = 1,
         hide_followed: bool = False,
+        filters: DiscoverFilters | None = None,
     ) -> dict[str, Any]:
-        raw_cards, warnings = await self.registry.get_trending_feed(category=category, page=page)
+        raw_cards, warnings = await self.registry.get_trending_feed(
+            category=category,
+            page=page,
+            filters=filters,
+        )
         items = self.annotate_results(raw_cards, hide_followed=hide_followed)
         return {
             "category": category,
@@ -164,11 +177,13 @@ class DiscoveryService:
         limit: int = 12,
         provider_keys: list[str] | None = None,
         hide_followed: bool = False,
+        filters: DiscoverFilters | None = None,
     ) -> dict[str, Any]:
         raw_cards, warnings = await self.registry.search_all(
             query,
             limit=limit,
             provider_keys=provider_keys,
+            filters=filters,
         )
         items = self.annotate_results(raw_cards, hide_followed=hide_followed)
         return {
@@ -482,6 +497,16 @@ class DiscoveryService:
                     tool="auto",
                 )
 
+        # Auto-populate ready-to-run download source tasks from detected handles and linked URLs
+        auto_created_schedules: list[dict[str, Any]] = []
+        if self.schedules_repo is not None:
+            auto_created_schedules = sync_person_download_sources(
+                person,
+                schedules_repo=self.schedules_repo,
+                download_profiles=self.download_profiles,
+                extra_source_urls=profile.source_urls,
+            )
+
         return {
             "person": person,
             "created": created,
@@ -489,4 +514,5 @@ class DiscoveryService:
             "folder_path": f"/data/{folder_rel}",
             "avatar_imported": avatar_imported,
             "queued_jobs": queued_jobs,
+            "auto_created_schedules": auto_created_schedules,
         }

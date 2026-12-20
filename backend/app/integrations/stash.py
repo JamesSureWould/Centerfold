@@ -143,6 +143,39 @@ query FindPerformerScenes($performer_id: ID!, $page: Int!, $per_page: Int!) {
 }
 """
 
+_FIND_ALL_TAGS_QUERY = """
+query FindAllTags($per_page: Int!) {
+  findTags(filter: { per_page: $per_page, sort: "scenes_count", direction: DESC }) {
+    count
+    tags {
+      id
+      name
+      description
+      aliases
+      scene_count
+      performer_count
+    }
+  }
+}
+"""
+
+_FIND_PERFORMER_TAGS_QUERY = """
+query FindPerformerTags($id: ID!) {
+  findPerformer(id: $id) {
+    id
+    name
+    tags {
+      id
+      name
+      description
+      aliases
+      scene_count
+      performer_count
+    }
+  }
+}
+"""
+
 
 def _extract_ext_id(person: dict[str, Any], provider: str) -> str | None:
     target = provider.lower()
@@ -555,3 +588,50 @@ class StashIntegration(ExternalIntegration):
         if key:
             headers["ApiKey"] = key
         return f"{base}/scene/{scene_id}/{asset}", headers
+
+    async def fetch_all_tags(self, *, limit: int = 500) -> list[dict[str, Any]]:
+        """Pull all tags (with aliases, descriptions, and scene/performer counts) from Stash via GraphQL."""
+        if not self.is_enabled() or not self.is_configured():
+            return []
+        per_page = max(1, min(int(limit), 2000))
+        data = await self._graphql(_FIND_ALL_TAGS_QUERY, {"per_page": per_page})
+        block = data.get("findTags") or {}
+        tags: list[dict[str, Any]] = []
+        for t in block.get("tags") or []:
+            if not isinstance(t, dict) or not t.get("name"):
+                continue
+            tags.append(
+                {
+                    "external_id": str(t.get("id") or ""),
+                    "name": str(t["name"]).strip(),
+                    "description": str(t.get("description") or "").strip(),
+                    "aliases": [str(a).strip() for a in (t.get("aliases") or []) if str(a).strip()],
+                    "scene_count": int(t.get("scene_count") or 0),
+                    "performer_count": int(t.get("performer_count") or 0),
+                }
+            )
+        return tags
+
+    async def fetch_performer_tags(self, stash_performer_id: str) -> list[dict[str, Any]]:
+        """Fetch tags attached to a specific Stash performer."""
+        if not self.is_enabled() or not self.is_configured():
+            return []
+        if not _NUMERIC_ID_RE.fullmatch(str(stash_performer_id).strip()):
+            return []
+        data = await self._graphql(_FIND_PERFORMER_TAGS_QUERY, {"id": str(stash_performer_id).strip()})
+        performer = data.get("findPerformer") or {}
+        results: list[dict[str, Any]] = []
+        for t in performer.get("tags") or []:
+            if not isinstance(t, dict) or not t.get("name"):
+                continue
+            results.append(
+                {
+                    "external_id": str(t.get("id") or ""),
+                    "name": str(t["name"]).strip(),
+                    "description": str(t.get("description") or "").strip(),
+                    "aliases": [str(a).strip() for a in (t.get("aliases") or []) if str(a).strip()],
+                    "scene_count": int(t.get("scene_count") or 0),
+                    "performer_count": int(t.get("performer_count") or 0),
+                }
+            )
+        return results

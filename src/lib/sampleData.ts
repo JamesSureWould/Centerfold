@@ -1,9 +1,13 @@
 import type {
   ClassifierTestRequest,
   ClassifierTestResponse,
+  DiscoverBoard,
   DiscoverCard,
   DiscoverProfilePreview,
+  DownloadSchedule,
+  DownloadSourceProfile,
   HealthResponse,
+  HubTag,
   IntegrationsConfigResponse,
   JobRecord,
   MediaItem,
@@ -982,6 +986,81 @@ export const INITIAL_PREVIEW_PROVIDERS_CONFIG: ProvidersConfigResponse = {
   },
 };
 
+export const INITIAL_PREVIEW_DISCOVER_BOARDS: DiscoverBoard[] = [
+  {
+    id: 'rising-actresses',
+    name: 'Rising Actresses',
+    description: 'Female actors & celebs on TMDB aged 24 or under.',
+    providers: ['tmdb'],
+    gender: 'female',
+    min_age: 18,
+    max_age: 24,
+    min_scenes: null,
+    min_upvotes: null,
+    reddit_timeframe: null,
+    subreddits: [],
+    sort_by: 'trending',
+    hide_followed: false,
+    is_preset: true,
+    created_at: '2026-12-20T09:00:00Z',
+    updated_at: '2026-12-20T09:00:00Z',
+  },
+  {
+    id: 'stashdb-veterans',
+    name: 'StashDB Top Performers',
+    description: 'Female performers on StashDB with at least 25 indexed scenes.',
+    providers: ['stashdb'],
+    gender: 'female',
+    min_age: null,
+    max_age: null,
+    min_scenes: 25,
+    min_upvotes: null,
+    reddit_timeframe: null,
+    subreddits: [],
+    sort_by: 'scene_count',
+    hide_followed: false,
+    is_preset: true,
+    created_at: '2026-12-20T09:00:00Z',
+    updated_at: '2026-12-20T09:00:00Z',
+  },
+  {
+    id: 'stashdb-newcomers',
+    name: 'StashDB Newcomers',
+    description: 'Female performers on StashDB aged 25 or under, newest first.',
+    providers: ['stashdb'],
+    gender: 'female',
+    min_age: 18,
+    max_age: 25,
+    min_scenes: null,
+    min_upvotes: null,
+    reddit_timeframe: null,
+    subreddits: [],
+    sort_by: 'newest',
+    hide_followed: false,
+    is_preset: true,
+    created_at: '2026-12-20T09:00:00Z',
+    updated_at: '2026-12-20T09:00:00Z',
+  },
+  {
+    id: 'reddit-top-week',
+    name: 'Reddit Weekly Highlights',
+    description: 'Top subreddit posts from the last week with at least 5 upvotes.',
+    providers: ['reddit'],
+    gender: 'any',
+    min_age: null,
+    max_age: null,
+    min_scenes: null,
+    min_upvotes: 5,
+    reddit_timeframe: 'week',
+    subreddits: [],
+    sort_by: 'upvotes',
+    hide_followed: false,
+    is_preset: true,
+    created_at: '2026-12-20T09:00:00Z',
+    updated_at: '2026-12-20T09:00:00Z',
+  },
+];
+
 export const INITIAL_PREVIEW_DISCOVER_CARDS: DiscoverCard[] = [
   {
     provider: 'tmdb',
@@ -991,6 +1070,10 @@ export const INITIAL_PREVIEW_DISCOVER_CARDS: DiscoverCard[] = [
     aliases: ['C. Laurent', 'Camille L.'],
     thumbnail_url: PORTRAIT_ASSETS[0],
     country: 'France',
+    gender: 'female',
+    birthdate: '2004-05-18',
+    age: 22,
+    scene_count: null,
     summary: 'Acting · La Nuit Claire, Atelier Monochrome',
     url: 'https://www.themoviedb.org/person/224513',
     source_urls: ['https://www.instagram.com/camillelaurent/'],
@@ -1011,6 +1094,10 @@ export const INITIAL_PREVIEW_DISCOVER_CARDS: DiscoverCard[] = [
     aliases: ['sofiiiiagomez'],
     thumbnail_url: PORTRAIT_ASSETS[3],
     country: 'United States',
+    gender: 'female',
+    birthdate: '2002-09-12',
+    age: 24,
+    scene_count: null,
     summary: 'Babepedia Top 100 · Cosplayer, Model, Influencer',
     url: 'https://www.babepedia.com/babe/Sofia_Gomez',
     source_urls: [
@@ -1035,6 +1122,10 @@ export const INITIAL_PREVIEW_DISCOVER_CARDS: DiscoverCard[] = [
     aliases: ['Val Rossini', 'V. Rossini'],
     thumbnail_url: PORTRAIT_ASSETS[1],
     country: 'Italy',
+    gender: 'female',
+    birthdate: '1997-04-08',
+    age: 29,
+    scene_count: 64,
     summary: 'IT · 2019–present · Editorial & Studio',
     url: 'https://stashdb.org/performers/7f11b40a-2e1b-4d09-8f42-10c92817f6e5',
     source_urls: [
@@ -1058,6 +1149,10 @@ export const INITIAL_PREVIEW_DISCOVER_CARDS: DiscoverCard[] = [
     aliases: ['Freja L.'],
     thumbnail_url: PORTRAIT_ASSETS[2],
     country: 'Sweden',
+    gender: 'female',
+    birthdate: '1999-11-04',
+    age: 27,
+    scene_count: null,
     summary: 'r/portraits · matched via TMDB · 4,820 pts',
     url: 'https://www.reddit.com/r/portraits/comments/19abx72/freja_lindqvist_monochrome_study/',
     source_urls: [
@@ -1080,6 +1175,10 @@ export const INITIAL_PREVIEW_DISCOVER_CARDS: DiscoverCard[] = [
     aliases: ['Claire D.', 'C. Delacroix'],
     thumbnail_url: PORTRAIT_ASSETS[0],
     country: 'France',
+    gender: 'female',
+    birthdate: '1994-06-14',
+    age: 32,
+    scene_count: null,
     summary: 'Acting · Cinema Monograph, Paris Vogue Issue',
     url: 'https://www.themoviedb.org/person/149281',
     source_urls: ['https://www.instagram.com/clairedelacroix/'],
@@ -1100,6 +1199,10 @@ export const INITIAL_PREVIEW_DISCOVER_CARDS: DiscoverCard[] = [
     aliases: ['Takahashi Naomi'],
     thumbnail_url: PORTRAIT_ASSETS[3],
     country: 'Japan',
+    gender: 'female',
+    birthdate: '1995-02-19',
+    age: 31,
+    scene_count: null,
     summary: 'r/OldSchoolCool · matched via TMDB · 3,190 pts',
     url: 'https://www.reddit.com/r/OldSchoolCool/comments/19cdy41/naomi_takahashi_tokyo_editorial/',
     source_urls: [
@@ -1122,7 +1225,11 @@ export const INITIAL_PREVIEW_DISCOVER_CARDS: DiscoverCard[] = [
     aliases: ['Sienna M.', 'S. Moreau'],
     thumbnail_url: PORTRAIT_ASSETS[2],
     country: 'Canada',
-    summary: 'CA · 2021–present · Noir Portraiture',
+    gender: 'female',
+    birthdate: '2003-08-22',
+    age: 23,
+    scene_count: 14,
+    summary: 'CA · 2023–present · Noir Portraiture',
     url: 'https://stashdb.org/performers/a91c301e-8841-42fa-9c9a-510d8a9f2210',
     source_urls: ['https://x.com/siennamoreau'],
     subreddit: null,
@@ -1383,5 +1490,474 @@ export function buildPreviewWhisparrStatus(
   };
 }
 
+export const INITIAL_PREVIEW_DOWNLOAD_PROFILES: DownloadSourceProfile[] = [
+  {
+    slug: 'default',
+    display_name: 'Global Default',
+    domains: [],
+    enabled: true,
+    preferred_tool: 'auto',
+    max_items: 200,
+    sleep_request_sec: 1.0,
+    media_filter: 'all',
+    use_archive: true,
+    max_filesize_mb: null,
+    notes: 'Fallback policy applied to any domain without its own source profile.',
+    is_builtin: true,
+    updated_at: '2026-12-20T10:00:00Z',
+  },
+  {
+    slug: 'instagram',
+    display_name: 'Instagram',
+    domains: ['instagram.com', 'instagr.am'],
+    enabled: true,
+    preferred_tool: 'gallery-dl',
+    max_items: 100,
+    sleep_request_sec: 2.5,
+    media_filter: 'all',
+    use_archive: true,
+    max_filesize_mb: null,
+    notes: 'Caps each Instagram pull at 100 items with polite 2.5s pacing and archive tracking.',
+    is_builtin: true,
+    updated_at: '2026-12-20T10:00:00Z',
+  },
+  {
+    slug: 'twitter',
+    display_name: 'Twitter / X',
+    domains: ['x.com', 'twitter.com', 'fxtwitter.com', 'vxtwitter.com'],
+    enabled: true,
+    preferred_tool: 'gallery-dl',
+    max_items: 150,
+    sleep_request_sec: 1.5,
+    media_filter: 'all',
+    use_archive: true,
+    max_filesize_mb: null,
+    notes: 'Incremental timeline sync capped at 150 media posts per run.',
+    is_builtin: true,
+    updated_at: '2026-12-20T10:00:00Z',
+  },
+  {
+    slug: 'reddit',
+    display_name: 'Reddit',
+    domains: ['reddit.com', 'old.reddit.com', 'redd.it', 'i.redd.it', 'v.redd.it'],
+    enabled: true,
+    preferred_tool: 'gallery-dl',
+    max_items: 100,
+    sleep_request_sec: 1.5,
+    media_filter: 'all',
+    use_archive: true,
+    max_filesize_mb: null,
+    notes: 'Pulls up to 100 gallery or image posts per subreddit/profile run.',
+    is_builtin: true,
+    updated_at: '2026-12-20T10:00:00Z',
+  },
+  {
+    slug: 'tiktok',
+    display_name: 'TikTok',
+    domains: ['tiktok.com', 'vm.tiktok.com'],
+    enabled: true,
+    preferred_tool: 'yt-dlp',
+    max_items: 50,
+    sleep_request_sec: 2.0,
+    media_filter: 'videos',
+    use_archive: true,
+    max_filesize_mb: 500,
+    notes: 'Downloads up to 50 recent clips per run via yt-dlp.',
+    is_builtin: true,
+    updated_at: '2026-12-20T10:00:00Z',
+  },
+  {
+    slug: 'youtube',
+    display_name: 'YouTube',
+    domains: ['youtube.com', 'youtu.be'],
+    enabled: true,
+    preferred_tool: 'yt-dlp',
+    max_items: 25,
+    sleep_request_sec: 1.5,
+    media_filter: 'videos',
+    use_archive: true,
+    max_filesize_mb: 2048,
+    notes: 'Caps channel/playlist checks at 25 videos and 2 GB per video.',
+    is_builtin: true,
+    updated_at: '2026-12-20T10:00:00Z',
+  },
+  {
+    slug: 'redgifs',
+    display_name: 'RedGifs',
+    domains: ['redgifs.com'],
+    enabled: true,
+    preferred_tool: 'yt-dlp',
+    max_items: 50,
+    sleep_request_sec: 1.5,
+    media_filter: 'videos',
+    use_archive: true,
+    max_filesize_mb: 500,
+    notes: 'Fetches up to 50 clips per creator check.',
+    is_builtin: true,
+    updated_at: '2026-12-20T10:00:00Z',
+  },
+];
 
+export const INITIAL_PREVIEW_SCHEDULES: DownloadSchedule[] = [
+  {
+    id: 1,
+    name: 'All Followed Instagram Profiles',
+    scope_type: 'source',
+    person_id: null,
+    person_name: null,
+    source_slug: 'instagram',
+    urls: [],
+    tool: 'auto',
+    interval_minutes: 1440,
+    max_items_override: 100,
+    enabled: true,
+    last_run_at: '2026-12-20T06:00:00Z',
+    next_run_at: '2026-12-21T06:00:00Z',
+    last_status: 'queued',
+    last_job_ids: ['download-a91f4c8201e4'],
+    last_error: null,
+    created_at: '2026-12-18T10:00:00Z',
+    updated_at: '2026-12-20T06:00:00Z',
+  },
+  {
+    id: 2,
+    name: 'Claire Delacroix — Instagram',
+    scope_type: 'person',
+    person_id: 1,
+    person_name: 'Claire Delacroix',
+    source_slug: 'instagram',
+    urls: ['https://www.instagram.com/clairedelacroix/'],
+    tool: 'gallery-dl',
+    interval_minutes: 60,
+    max_items_override: 25,
+    enabled: true,
+    last_run_at: '2026-12-20T08:40:00Z',
+    next_run_at: '2026-12-20T09:40:00Z',
+    last_status: 'queued',
+    last_job_ids: ['download-a91f4c8201e4'],
+    last_error: null,
+    created_at: '2026-12-18T12:00:00Z',
+    updated_at: '2026-12-20T08:40:00Z',
+  },
+  {
+    id: 3,
+    name: 'r/portraits Weekly Archive',
+    scope_type: 'url',
+    person_id: null,
+    person_name: null,
+    source_slug: 'reddit',
+    urls: ['https://www.reddit.com/r/portraits/top/?t=week'],
+    tool: 'gallery-dl',
+    interval_minutes: 10080,
+    max_items_override: 60,
+    enabled: false,
+    last_run_at: null,
+    next_run_at: '2026-12-27T10:00:00Z',
+    last_status: null,
+    last_job_ids: [],
+    last_error: null,
+    created_at: '2026-12-19T14:00:00Z',
+    updated_at: '2026-12-19T14:00:00Z',
+  },
+];
+
+export const INITIAL_PREVIEW_HUB_TAGS: HubTag[] = [
+  {
+    id: 1,
+    name: 'monochrome',
+    slug: 'monochrome',
+    source: 'local',
+    external_id: null,
+    description: 'Black-and-white editorial prints and silver gelatin tonal studies.',
+    aliases: ['b&w', 'black and white'],
+    category: 'Style',
+    local_media_count: 3,
+    local_people_count: 2,
+    external_scene_count: 0,
+    external_performer_count: 0,
+    created_at: '2026-12-18T10:00:00Z',
+    updated_at: '2026-12-20T09:00:00Z',
+  },
+  {
+    id: 2,
+    name: 'editorial',
+    slug: 'editorial',
+    source: 'local',
+    external_id: null,
+    description: 'Publication lookbooks and magazine feature spreads.',
+    aliases: ['magazine', 'lookbook'],
+    category: 'Publication',
+    local_media_count: 3,
+    local_people_count: 2,
+    external_scene_count: 14,
+    external_performer_count: 6,
+    created_at: '2026-12-18T10:00:00Z',
+    updated_at: '2026-12-20T09:00:00Z',
+  },
+  {
+    id: 3,
+    name: '4K Studio',
+    slug: '4k-studio',
+    source: 'stash',
+    external_id: 'stash-tag-101',
+    description: 'Synced from Stash GraphQL — high-resolution 2160p studio productions.',
+    aliases: ['UHD', '2160p'],
+    category: 'Quality',
+    local_media_count: 0,
+    local_people_count: 2,
+    external_scene_count: 42,
+    external_performer_count: 11,
+    created_at: '2026-12-19T08:00:00Z',
+    updated_at: '2026-12-20T08:00:00Z',
+  },
+  {
+    id: 4,
+    name: 'Behind the Lens',
+    slug: 'behind-the-lens',
+    source: 'stash',
+    external_id: 'stash-tag-104',
+    description: 'Synced from Stash GraphQL — backstage, lighting tests, and interviews.',
+    aliases: ['BTS', 'Backstage'],
+    category: 'Format',
+    local_media_count: 0,
+    local_people_count: 1,
+    external_scene_count: 19,
+    external_performer_count: 7,
+    created_at: '2026-12-19T08:00:00Z',
+    updated_at: '2026-12-20T08:00:00Z',
+  },
+  {
+    id: 5,
+    name: 'architecture',
+    slug: 'architecture',
+    source: 'sidecar',
+    external_id: null,
+    description: 'Extracted from gallery-dl sidecar metadata hashtags and editorial captions.',
+    aliases: ['brutalist', 'concrete'],
+    category: 'Setting',
+    local_media_count: 3,
+    local_people_count: 2,
+    external_scene_count: 0,
+    external_performer_count: 0,
+    created_at: '2026-12-19T12:00:00Z',
+    updated_at: '2026-12-20T08:30:00Z',
+  },
+  {
+    id: 6,
+    name: 'Runway Model',
+    slug: 'runway-model',
+    source: 'babepedia',
+    external_id: null,
+    description: 'Extracted from Babepedia subject professions and external metadata.',
+    aliases: ['Fashion Model'],
+    category: 'Profession',
+    local_media_count: 0,
+    local_people_count: 2,
+    external_scene_count: 0,
+    external_performer_count: 0,
+    created_at: '2026-12-19T12:00:00Z',
+    updated_at: '2026-12-20T08:30:00Z',
+  },
+  {
+    id: 7,
+    name: 'Glamour',
+    slug: 'glamour',
+    source: 'stashdb',
+    external_id: 'stashdb-tag-771',
+    description: 'Synced from StashDB tag taxonomy.',
+    aliases: ['Glamour Photography'],
+    category: 'Genre',
+    local_media_count: 0,
+    local_people_count: 1,
+    external_scene_count: 318,
+    external_performer_count: 54,
+    created_at: '2026-12-19T15:00:00Z',
+    updated_at: '2026-12-20T08:30:00Z',
+  },
+  {
+    id: 8,
+    name: 'studio',
+    slug: 'studio',
+    source: 'local',
+    external_id: null,
+    description: 'Controlled strobe and darkroom studio portraiture.',
+    aliases: [],
+    category: 'Setting',
+    local_media_count: 2,
+    local_people_count: 2,
+    external_scene_count: 8,
+    external_performer_count: 4,
+    created_at: '2026-12-18T10:00:00Z',
+    updated_at: '2026-12-20T08:30:00Z',
+  },
+];
+
+const PREVIEW_NON_DOWNLOADABLE_PROVIDERS = new Set([
+  'tmdb',
+  'tmdb_id',
+  'stashdb',
+  'stashdb_id',
+  'stash',
+  'stash_id',
+  'whisparr',
+  'whisparr_id',
+  'babepedia',
+  'babepedia_slug',
+  'imdb',
+  'imdb_id',
+  'reddit_post',
+]);
+
+const PREVIEW_NON_DOWNLOADABLE_HOSTS = new Set([
+  'themoviedb.org',
+  'stashdb.org',
+  'babepedia.com',
+  'imdb.com',
+  'wikipedia.org',
+]);
+
+const PREVIEW_PLATFORM_TEMPLATES: Record<
+  string,
+  { slug: string; label: string; toUrl: (handle: string) => string }
+> = {
+  instagram: { slug: 'instagram', label: 'Instagram', toUrl: (h) => `https://www.instagram.com/${h}/` },
+  ig: { slug: 'instagram', label: 'Instagram', toUrl: (h) => `https://www.instagram.com/${h}/` },
+  twitter: { slug: 'twitter', label: 'Twitter / X', toUrl: (h) => `https://x.com/${h}` },
+  x: { slug: 'twitter', label: 'Twitter / X', toUrl: (h) => `https://x.com/${h}` },
+  tiktok: { slug: 'tiktok', label: 'TikTok', toUrl: (h) => `https://www.tiktok.com/@${h}` },
+  reddit: {
+    slug: 'reddit',
+    label: 'Reddit',
+    toUrl: (h) =>
+      h.toLowerCase().startsWith('r/')
+        ? `https://www.reddit.com/r/${h.slice(2)}/`
+        : `https://www.reddit.com/user/${h.replace(/^u\//i, '')}/`,
+  },
+  youtube: { slug: 'youtube', label: 'YouTube', toUrl: (h) => `https://www.youtube.com/@${h}` },
+  redgifs: { slug: 'redgifs', label: 'RedGifs', toUrl: (h) => `https://www.redgifs.com/users/${h}` },
+  patreon: { slug: 'patreon', label: 'Patreon', toUrl: (h) => `https://www.patreon.com/${h}` },
+  onlyfans: { slug: 'onlyfans', label: 'OnlyFans', toUrl: (h) => `https://onlyfans.com/${h}` },
+  bluesky: {
+    slug: 'bluesky',
+    label: 'Bluesky',
+    toUrl: (h) => `https://bsky.app/profile/${h.includes('.') ? h : `${h}.bsky.social`}`,
+  },
+  threads: { slug: 'threads', label: 'Threads', toUrl: (h) => `https://www.threads.net/@${h}` },
+};
+
+function canonicalPreviewUrlKey(raw: string): string {
+  try {
+    const parsed = new URL(raw);
+    let host = parsed.hostname.toLowerCase().replace(/^(www\.|m\.|mobile\.)/, '');
+    if (host === 'twitter.com') host = 'x.com';
+    if (host === 'instagr.am') host = 'instagram.com';
+    return `${host}${parsed.pathname.replace(/\/$/, '').toLowerCase()}`;
+  } catch {
+    return raw.trim().toLowerCase();
+  }
+}
+
+export function detectPreviewDownloadSourcesForPerson(
+  person: Person,
+  existingSchedules: DownloadSchedule[],
+  profiles: DownloadSourceProfile[],
+  extraSourceUrls: string[] = [],
+): DownloadSchedule[] {
+  const existingKeys = new Set<string>();
+  for (const s of existingSchedules) {
+    if (s.person_id !== person.id) continue;
+    for (const u of s.urls) {
+      if (u.trim()) existingKeys.add(canonicalPreviewUrlKey(u));
+    }
+  }
+
+  let nextId = existingSchedules.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+  const now = new Date().toISOString();
+  const created: DownloadSchedule[] = [];
+
+  const registerUrl = (rawUrl: string, fallbackSlug: string | null, fallbackLabel: string) => {
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return;
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+    const cleanHost = parsed.hostname.toLowerCase().replace(/^(www\.|m\.|mobile\.)/, '');
+    if (
+      cleanHost === 'localhost' ||
+      PREVIEW_NON_DOWNLOADABLE_HOSTS.has(cleanHost) ||
+      Array.from(PREVIEW_NON_DOWNLOADABLE_HOSTS).some((d) => cleanHost.endsWith(`.${d}`))
+    ) {
+      return;
+    }
+
+    const key = canonicalPreviewUrlKey(parsed.toString());
+    if (existingKeys.has(key)) return;
+    existingKeys.add(key);
+
+    const matchedProfile = profiles.find(
+      (p) =>
+        p.slug !== 'default' &&
+        p.enabled &&
+        (p.slug === fallbackSlug ||
+          p.domains.some((d) => cleanHost === d || cleanHost.endsWith(`.${d}`))),
+    );
+    const defaultProfile = profiles.find((p) => p.slug === 'default');
+    const resolvedProfile = matchedProfile ?? defaultProfile;
+    const slug = matchedProfile?.slug ?? fallbackSlug ?? cleanHost.split('.')[0] ?? 'default';
+    const label = matchedProfile?.display_name ?? fallbackLabel;
+
+    created.push({
+      id: nextId++,
+      name: `${person.display_name} — ${label}`.slice(0, 120),
+      scope_type: 'person',
+      person_id: person.id,
+      person_name: person.display_name,
+      source_slug: slug,
+      urls: [parsed.toString()],
+      tool: resolvedProfile?.preferred_tool ?? 'auto',
+      interval_minutes: 1440,
+      max_items_override: resolvedProfile?.max_items ?? null,
+      enabled: false,
+      last_run_at: null,
+      next_run_at: null,
+      last_status: null,
+      last_job_ids: [],
+      last_error: null,
+      created_at: now,
+      updated_at: now,
+    });
+  };
+
+  for (const ext of person.external_ids) {
+    const prov = ext.provider.trim().toLowerCase();
+    if (PREVIEW_NON_DOWNLOADABLE_PROVIDERS.has(prov)) continue;
+    const explicitUrl =
+      ext.url && /^https?:\/\//i.test(ext.url.trim())
+        ? ext.url.trim()
+        : /^https?:\/\//i.test(ext.external_id.trim())
+          ? ext.external_id.trim()
+          : null;
+
+    const platform = PREVIEW_PLATFORM_TEMPLATES[prov];
+    if (explicitUrl) {
+      registerUrl(explicitUrl, platform?.slug ?? null, platform?.label ?? prov);
+      continue;
+    }
+    if (platform) {
+      const handle = ext.external_id.trim().replace(/^@/, '').replace(/^\/+|\/+$/g, '');
+      if (/^[A-Za-z0-9._/-]{1,64}$/.test(handle)) {
+        registerUrl(platform.toUrl(handle), platform.slug, platform.label);
+      }
+    }
+  }
+
+  for (const rawUrl of extraSourceUrls) {
+    if (!rawUrl || !/^https?:\/\//i.test(rawUrl.trim())) continue;
+    registerUrl(rawUrl.trim(), null, 'Social Source');
+  }
+
+  return created;
+}
 
