@@ -14,7 +14,7 @@ from typing import Any, Callable
 from app.classifier import ClassificationInput, ClassificationPipeline
 from app.classifier.stage1_rules import build_clean_filename
 from app.db.repositories import JobRepository, MediaRepository, PeopleRepository
-from app.services.media_processor import MediaProcessor
+from app.services.media_processor import MediaProcessor, normalize_original_date
 from app.storage import (
     GIF_EXTENSIONS,
     IMAGE_EXTENSIONS,
@@ -387,6 +387,24 @@ class StagingPipeline:
                     }
                     compact_meta = {k: v for k, v in compact_meta.items() if v}
 
+                    sidecar_captured_date: str | None = None
+                    for date_key in (
+                        "date",
+                        "taken_at",
+                        "created_utc",
+                        "timestamp",
+                        "release_timestamp",
+                        "upload_date",
+                        "published_at",
+                        "publish_date",
+                        "created_at",
+                        "createDate",
+                    ):
+                        parsed_dt = normalize_original_date(sidecar.get(date_key))
+                        if parsed_dt:
+                            sidecar_captured_date = parsed_dt
+                            break
+
                     media_id, _ = self.media_repo.upsert_scanned_media(
                         library_section=library_section,
                         person_id=target_person_id,
@@ -403,6 +421,7 @@ class StagingPipeline:
                         height=probe.height,
                         duration_sec=probe.duration_sec,
                         fps=probe.fps,
+                        captured_date=sidecar_captured_date or probe.captured_date,
                         thumb_rel_path=derivatives.thumb_rel_path,
                         preview_rel_path=derivatives.preview_rel_path,
                         classification_stage=cls_stage,

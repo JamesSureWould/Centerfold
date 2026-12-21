@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +22,55 @@ except ImportError:  # pragma: no cover - allows stdlib-only test runs outside D
     Image = None  # type: ignore[assignment]
     ImageOps = None  # type: ignore[assignment]
 
+_EXIF_DATE_RE = re.compile(r"^(\d{4}):(\d{2}):(\d{2})[ T](\d{2}):(\d{2}):(\d{2})")
+
+
+def normalize_original_date(raw: Any) -> str | None:
+    """Normalize EXIF, ISO-8601, YYYYMMDD, or Unix epoch timestamps into ISO-8601 UTC."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float)):
+        val = float(raw)
+        if val > 1e12:
+            val /= 1000.0
+        if 94668480 <= val <= 4102444800:  # 1973..2100
+            try:
+                return datetime.fromtimestamp(val, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            except (OSError, OverflowError, ValueError):
+                return None
+        return None
+
+    text = str(raw).strip()
+    if not text:
+        return None
+
+    exif_match = _EXIF_DATE_RE.match(text)
+    if exif_match:
+        y, mo, d, h, mi, s = exif_match.groups()
+        if y != "0000":
+            return f"{y}-{mo}-{d}T{h}:{mi}:{s}Z"
+        return None
+
+    if re.fullmatch(r"\d{8}", text):
+        return f"{text[0:4]}-{text[4:6]}-{text[6:8]}T00:00:00Z"
+
+    if re.fullmatch(r"\d{10,13}(?:\.\d+)?", text):
+        try:
+            return normalize_original_date(float(text))
+        except ValueError:
+            return None
+
+    try:
+        iso_candidate = text[:-1] + "+00:00" if text.endswith("Z") else text
+        dt = datetime.fromisoformat(iso_candidate)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        else:
+            dt = dt.astimezone(timezone.utc)
+        return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+    except ValueError:
+        return None
+
 
 @dataclass(slots=True)
 class MediaProbeResult:
@@ -28,6 +79,7 @@ class MediaProbeResult:
     duration_sec: float | None = None
     fps: float | None = None
     is_animated: bool = False
+    captured_date: str | None = None
 
 
 @dataclass(slots=True)
@@ -89,6 +141,19 @@ class MediaProcessor:
                     frame_ms = float(img.info.get("duration", 100) or 100)
                     duration_sec = round((frame_ms * n_frames) / 1000.0, 2)
 
+                captured_date: str | None = None
+                try:
+                    exif = img.getexif()
+                    if exif:
+                        for tag_id in (36867, 36868, 306):
+                            val = exif.get(tag_id)
+                            parsed_dt = normalize_original_date(val)
+                            if parsed_dt:
+                                captured_date = parsed_dt
+                                break
+                except Exception:
+                    pass
+
                 transposed = ImageOps.exif_transpose(img) if ImageOps is not None and not is_animated else img
                 width, height = transposed.size
                 return MediaProbeResult(
@@ -97,6 +162,7 @@ class MediaProcessor:
                     duration_sec=duration_sec,
                     fps=None,
                     is_animated=is_animated,
+                    captured_date=captured_date,
                 )
         except Exception as exc:
             logger.warning("Pillow probe failed for %s: %s", file_path.name, exc)
@@ -144,12 +210,21 @@ class MediaProcessor:
             except (TypeError, ValueError):
                 duration_sec = None
 
+        fmt_tags = fmt.get("tags") or {}
+        stream_tags = (video_stream.get("tags") or {}) if video_stream else {}
+        captured_date = normalize_original_date(
+            fmt_tags.get("creation_time")
+            or fmt_tags.get("date")
+            or stream_tags.get("creation_time")
+        )
+
         return MediaProbeResult(
             width=width,
             height=height,
             duration_sec=duration_sec,
             fps=fps,
             is_animated=True,
+            captured_date=captured_date,
         )
 
     def ensure_derivatives(

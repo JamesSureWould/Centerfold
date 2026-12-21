@@ -31,6 +31,18 @@ import { SubjectDrawer } from './components/SubjectDrawer';
 import { TagsView } from './components/TagsView';
 import { centerfoldApi } from './lib/api';
 import {
+  buildRouteHref,
+  downloadsTabHref,
+  isModifiedClick,
+  parseLocation,
+  pushRouteUrl,
+  sectionHref,
+  settingsTabHref,
+  type DownloadsSubTab,
+  type PrimarySection,
+  type SettingsSubTab,
+} from './lib/router';
+import {
   buildFallbackLayout,
   buildPreviewDiscoverProfile,
   buildPreviewStashScenes,
@@ -77,6 +89,7 @@ import type {
   JobRecord,
   MediaItem,
   MediaReassignPayload,
+  MediaSortBy,
   MediaTypeFilter,
   PeopleSortField,
   Person,
@@ -99,18 +112,6 @@ import type {
   WhisparrPerformerStatusResponse,
 } from './types/centerfold';
 
-type PrimarySection = 'feed' | 'people' | 'tags' | 'discover' | 'downloads' | 'unsorted' | 'settings';
-type SettingsSubTab =
-  | 'preferences'
-  | 'providers'
-  | 'integrations'
-  | 'download_profiles'
-  | 'scanner'
-  | 'classifier'
-  | 'sources_yaml'
-  | 'cookies'
-  | 'architecture';
-
 function seededShuffle<T>(arr: T[], seed: number): T[] {
   const copy = [...arr];
   let s = seed % 2147483647;
@@ -121,6 +122,35 @@ function seededShuffle<T>(arr: T[], seed: number): T[] {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
+}
+
+function getMediaOriginalSortKey(item: MediaItem): string {
+  if (item.captured_date && item.captured_date.trim()) {
+    return item.captured_date.trim();
+  }
+  if (typeof item.file_mtime === 'number' && item.file_mtime > 0) {
+    return new Date(item.file_mtime * 1000).toISOString();
+  }
+  return item.created_at;
+}
+
+function sortMediaItemsLocally(
+  items: MediaItem[],
+  sortBy: MediaSortBy,
+  sortDir: SortDirection,
+  seed: number | null,
+): MediaItem[] {
+  if (sortBy === 'random') {
+    return seededShuffle(items, seed ?? 1);
+  }
+  const factor = sortDir === 'asc' ? 1 : -1;
+  return [...items].sort((a, b) => {
+    const keyA = sortBy === 'original_date' ? getMediaOriginalSortKey(a) : a.created_at;
+    const keyB = sortBy === 'original_date' ? getMediaOriginalSortKey(b) : b.created_at;
+    const cmp = keyA.localeCompare(keyB);
+    if (cmp !== 0) return cmp * factor;
+    return (a.id - b.id) * factor;
+  });
 }
 
 const CLIP_MAX_DURATION_STORAGE_KEY = 'centerfold.clip_max_duration_sec';
@@ -196,12 +226,15 @@ function boardToFilterState(board: DiscoverBoard): DiscoverFilterState {
 }
 
 export default function App() {
-  const [section, setSection] = useState<PrimarySection>('feed');
-  const [settingsTab, setSettingsTab] = useState<SettingsSubTab>('scanner');
+  const [initialRoute] = useState(() => parseLocation());
+  const [section, setSection] = useState<PrimarySection>(initialRoute.section);
+  const [settingsTab, setSettingsTab] = useState<SettingsSubTab>(initialRoute.settingsTab);
+  const [downloadsTab, setDownloadsTab] = useState<DownloadsSubTab>(initialRoute.downloadsTab);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
   // Backend connectivity & system state
   const [backendConnected, setBackendConnected] = useState(false);
+  const [backendChecked, setBackendChecked] = useState(false);
   const [health, setHealth] = useState<HealthResponse>(FALLBACK_HEALTH);
   const [layout, setLayout] = useState<SystemLayoutResponse>(() =>
     buildFallbackLayout(INITIAL_PREVIEW_PEOPLE, INITIAL_PREVIEW_MEDIA.length),
@@ -235,7 +268,7 @@ export default function App() {
   const [peoplePage, setPeoplePage] = useState(1);
 
   // Selected Person Profile page state
-  const [activePersonId, setActivePersonId] = useState<number | null>(null);
+  const [activePersonId, setActivePersonId] = useState<number | null>(initialRoute.personId);
   const [profilePerson, setProfilePerson] = useState<Person | null>(null);
   const [profileSources, setProfileSources] = useState<SourceBucket[]>([]);
   const [profileMedia, setProfileMedia] = useState<MediaItem[]>([]);
@@ -244,14 +277,19 @@ export default function App() {
   const [profileMediaTotalPages, setProfileMediaTotalPages] = useState(1);
   const [profileSourceFilter, setProfileSourceFilter] = useState<string>('All');
   const [profileMediaType, setProfileMediaType] = useState<MediaTypeFilter>('all');
-  const [profileLoading, setProfileLoading] = useState(false);
+  const [profileSortBy, setProfileSortBy] = useState<MediaSortBy>('date_added');
+  const [profileSortDir, setProfileSortDir] = useState<SortDirection>('desc');
+  const [profileShuffleSeed, setProfileShuffleSeed] = useState<number | null>(null);
+  const [profileLoading, setProfileLoading] = useState(initialRoute.personId !== null);
 
   // Feed & Unsorted state
   const [feedScope, setFeedScope] = useState<FeedScope>('all');
   const [feedMediaType, setFeedMediaType] = useState<MediaTypeFilter>('all');
   const [clipMaxDurationSec, setClipMaxDurationSec] = useState<number>(readStoredClipMaxDuration);
-  const [feedTag, setFeedTag] = useState('');
+  const [feedTag, setFeedTag] = useState(initialRoute.feedTag);
   const [feedSearch, setFeedSearch] = useState('');
+  const [feedSortBy, setFeedSortBy] = useState<MediaSortBy>('date_added');
+  const [feedSortDir, setFeedSortDir] = useState<SortDirection>('desc');
   const [feedShuffleSeed, setFeedShuffleSeed] = useState<number | null>(null);
   const [feedPage, setFeedPage] = useState(1);
   const [feedItems, setFeedItems] = useState<MediaItem[]>(INITIAL_PREVIEW_MEDIA);
@@ -430,6 +468,8 @@ export default function App() {
       setBackendConnected(true);
     } catch {
       setBackendConnected(false);
+    } finally {
+      setBackendChecked(true);
     }
   }, []);
 
@@ -568,8 +608,10 @@ export default function App() {
           favoritesOnly: effectiveFavorites,
           tag: isUnsortedView ? null : feedTag || null,
           q: feedSearch || null,
-          shuffle: feedShuffleSeed !== null,
-          seed: feedShuffleSeed,
+          sortBy: feedSortBy,
+          sortDir: feedSortDir,
+          shuffle: feedSortBy === 'random',
+          seed: feedSortBy === 'random' ? feedShuffleSeed : null,
           page: feedPage,
           pageSize: 48,
         });
@@ -595,11 +637,7 @@ export default function App() {
       return true;
     });
 
-    if (feedShuffleSeed !== null) {
-      filtered = seededShuffle(filtered, feedShuffleSeed);
-    } else {
-      filtered = [...filtered].sort((a, b) => b.created_at.localeCompare(a.created_at));
-    }
+    filtered = sortMediaItemsLocally(filtered, feedSortBy, feedSortDir, feedShuffleSeed);
 
     setFeedItems(filtered);
     setFeedTotal(filtered.length);
@@ -614,6 +652,8 @@ export default function App() {
     clipMaxDurationSec,
     feedTag,
     feedSearch,
+    feedSortBy,
+    feedSortDir,
     feedShuffleSeed,
     feedPage,
   ]);
@@ -640,6 +680,9 @@ export default function App() {
           source: effectiveSource,
           mediaType: profileMediaType,
           clipMaxDurationSec,
+          sortBy: profileSortBy,
+          sortDir: profileSortDir,
+          seed: profileSortBy === 'random' ? profileShuffleSeed : null,
           page: profileMediaPage,
           pageSize: 48,
         });
@@ -650,16 +693,25 @@ export default function App() {
         setProfileMediaTotalPages(res.media.total_pages);
       } catch {
         setActivePersonId(null);
+        setProfilePerson(null);
+        pushRouteUrl('/people', true);
       } finally {
         setProfileLoading(false);
       }
       return;
     }
 
+    // Wait for initial backend probe before falling back to local preview people on direct /people/:id reloads
+    if (!backendChecked) {
+      return;
+    }
+
     const found = localPeople.find((p) => p.id === activePersonId) ?? null;
     if (!found) {
       setActivePersonId(null);
+      setProfilePerson(null);
       setProfileLoading(false);
+      pushRouteUrl('/people', true);
       return;
     }
 
@@ -677,12 +729,17 @@ export default function App() {
       }))
       .sort((a, b) => (a.name === '_General' ? 1 : b.name === '_General' ? -1 : b.count - a.count));
 
-    const filteredMedia = allForPerson.filter((m) => {
-      if (effectiveSource !== 'All' && (m.source_name || '_General') !== effectiveSource) {
-        return false;
-      }
-      return matchesMediaTypeFilter(m, profileMediaType, clipMaxDurationSec);
-    });
+    const filteredMedia = sortMediaItemsLocally(
+      allForPerson.filter((m) => {
+        if (effectiveSource !== 'All' && (m.source_name || '_General') !== effectiveSource) {
+          return false;
+        }
+        return matchesMediaTypeFilter(m, profileMediaType, clipMaxDurationSec);
+      }),
+      profileSortBy,
+      profileSortDir,
+      profileShuffleSeed,
+    );
 
     setProfilePerson({
       ...found,
@@ -700,12 +757,16 @@ export default function App() {
     setProfileLoading(false);
   }, [
     activePersonId,
+    backendChecked,
     backendConnected,
     localPeople,
     localMedia,
     profileSourceFilter,
     profileMediaType,
     clipMaxDurationSec,
+    profileSortBy,
+    profileSortDir,
+    profileShuffleSeed,
     profileMediaPage,
   ]);
 
@@ -1126,12 +1187,18 @@ export default function App() {
   const handleDeletePerson = async (personId: number) => {
     if (backendConnected) {
       await centerfoldApi.deletePerson(personId);
-      if (activePersonId === personId) setActivePersonId(null);
+      if (activePersonId === personId) {
+        setActivePersonId(null);
+        pushRouteUrl('/people', true);
+      }
       await Promise.all([probeSystem(), loadPeople(), loadFeed()]);
       return;
     }
     setLocalPeople((prev) => prev.filter((p) => p.id !== personId));
-    if (activePersonId === personId) setActivePersonId(null);
+    if (activePersonId === personId) {
+      setActivePersonId(null);
+      pushRouteUrl('/people', true);
+    }
   };
 
   const handleAddAlias = async (personId: number, alias: string) => {
@@ -1445,10 +1512,21 @@ export default function App() {
     if (backendConnected) {
       const updated = await centerfoldApi.cancelJob(jobId);
       setDownloadJobs((prev) => prev.map((j) => (j.id === jobId ? updated : j)));
+      setExpandedJobLogs((prev) =>
+        prev[jobId] ? { ...prev, [jobId]: updated } : prev,
+      );
       return;
     }
     setDownloadJobs((prev) =>
-      prev.map((j) => (j.id === jobId ? { ...j, status: 'cancelled' } : j)),
+      prev.map((j) =>
+        j.id === jobId
+          ? {
+              ...j,
+              status: 'cancelled',
+              finished_at: new Date().toISOString(),
+            }
+          : j,
+      ),
     );
   };
 
@@ -2677,6 +2755,44 @@ export default function App() {
   };
 
   // ---------------------------------------------------------------------------
+  // Browser History routing & document title sync
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    const handlePopState = () => {
+      const next = parseLocation();
+      setSection(next.section);
+      setSettingsTab(next.settingsTab);
+      setDownloadsTab(next.downloadsTab);
+      setActivePersonId(next.personId);
+      if (next.section === 'feed') {
+        setFeedTag(next.feedTag);
+        setFeedPage(1);
+      }
+      setMobileNavOpen(false);
+    };
+    window.addEventListener('popstate', handlePopState);
+    return () => window.removeEventListener('popstate', handlePopState);
+  }, []);
+
+  useEffect(() => {
+    const sectionLabels: Record<PrimarySection, string> = {
+      feed: feedTag ? `#${feedTag} · Feed` : 'Feed',
+      people: activePersonId !== null && profilePerson ? profilePerson.display_name : 'People',
+      tags: 'Tags',
+      discover: 'Discover',
+      downloads:
+        downloadsTab === 'scheduler'
+          ? 'Scheduler · Downloads'
+          : downloadsTab === 'profiles'
+            ? 'Source Settings · Downloads'
+            : 'Downloads',
+      unsorted: 'Unsorted',
+      settings: 'Settings',
+    };
+    document.title = `${sectionLabels[section]} — Centerfold`;
+  }, [section, activePersonId, profilePerson, downloadsTab, feedTag]);
+
+  // ---------------------------------------------------------------------------
   // Navigation helpers
   // ---------------------------------------------------------------------------
   const openPersonProfile = (personId: number) => {
@@ -2687,17 +2803,40 @@ export default function App() {
     setProfileMediaPage(1);
     setProfileStashPage(1);
     setMobileNavOpen(false);
+    pushRouteUrl(buildRouteHref({ section: 'people', personId }));
   };
 
   const navigateSection = (target: PrimarySection) => {
     setSection(target);
-    if (target !== 'people') {
-      setActivePersonId(null);
-    } else {
-      setActivePersonId(null);
+    setActivePersonId(null);
+    if (target === 'feed') {
+      setFeedTag('');
     }
     setFeedPage(1);
     setMobileNavOpen(false);
+    pushRouteUrl(
+      buildRouteHref({
+        section: target,
+        settingsTab: target === 'settings' ? settingsTab : undefined,
+        downloadsTab: target === 'downloads' ? downloadsTab : undefined,
+      }),
+    );
+  };
+
+  const navigateSettingsTab = (tab: SettingsSubTab) => {
+    setSettingsTab(tab);
+    setSection('settings');
+    setActivePersonId(null);
+    setMobileNavOpen(false);
+    pushRouteUrl(settingsTabHref(tab));
+  };
+
+  const navigateDownloadsTab = (tab: DownloadsSubTab) => {
+    setDownloadsTab(tab);
+    setSection('downloads');
+    setActivePersonId(null);
+    setMobileNavOpen(false);
+    pushRouteUrl(downloadsTabHref(tab));
   };
 
   const openLightbox = (items: MediaItem[], index: number) => {
@@ -2727,23 +2866,32 @@ export default function App() {
       {/* Desktop Darkroom Sidebar */}
       <aside className="hidden w-60 shrink-0 flex-col justify-between border-r border-zinc-800/80 bg-[#0C0C0F] px-5 py-6 lg:flex sticky top-0 h-screen">
         <div className="space-y-10">
-          <button
-            type="button"
-            onClick={() => navigateSection('feed')}
+          <a
+            href={sectionHref('feed')}
+            onClick={(e) => {
+              if (isModifiedClick(e)) return;
+              e.preventDefault();
+              navigateSection('feed');
+            }}
             className="font-editorial block px-2 text-left text-2xl font-semibold tracking-tight text-white transition-opacity hover:opacity-85"
           >
             Centerfold
-          </button>
+          </a>
 
           <nav className="space-y-1" aria-label="Workspace navigation">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
               return (
-                <button
+                <a
                   key={item.id}
-                  type="button"
-                  onClick={() => navigateSection(item.id)}
+                  href={sectionHref(item.id)}
+                  onClick={(e) => {
+                    if (isModifiedClick(e)) return;
+                    e.preventDefault();
+                    navigateSection(item.id);
+                  }}
+                  aria-current={active ? 'page' : undefined}
                   className={`flex w-full items-center gap-3 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
                     active
                       ? 'bg-zinc-900 text-white'
@@ -2752,7 +2900,7 @@ export default function App() {
                 >
                   <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-rose-500' : 'text-zinc-500'}`} />
                   <span>{item.label}</span>
-                </button>
+                </a>
               );
             })}
           </nav>
@@ -2771,13 +2919,17 @@ export default function App() {
       {/* Mobile Header + Slide-Over Nav */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-800/80 bg-[#09090B]/95 px-5 py-3.5 backdrop-blur-md lg:hidden">
-          <button
-            type="button"
-            onClick={() => navigateSection('feed')}
+          <a
+            href={sectionHref('feed')}
+            onClick={(e) => {
+              if (isModifiedClick(e)) return;
+              e.preventDefault();
+              navigateSection('feed');
+            }}
             className="font-editorial text-xl font-semibold tracking-tight text-white"
           >
             Centerfold
-          </button>
+          </a>
           <button
             type="button"
             onClick={() => setMobileNavOpen((v) => !v)}
@@ -2795,17 +2947,22 @@ export default function App() {
                 const Icon = item.icon;
                 const active = section === item.id;
                 return (
-                  <button
+                  <a
                     key={item.id}
-                    type="button"
-                    onClick={() => navigateSection(item.id)}
+                    href={sectionHref(item.id)}
+                    onClick={(e) => {
+                      if (isModifiedClick(e)) return;
+                      e.preventDefault();
+                      navigateSection(item.id);
+                    }}
+                    aria-current={active ? 'page' : undefined}
                     className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium ${
                       active ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-900'
                     }`}
                   >
                     <Icon className={`h-4 w-4 ${active ? 'text-rose-500' : 'text-zinc-500'}`} />
                     <span>{item.label}</span>
-                  </button>
+                  </a>
                 );
               })}
             </nav>
@@ -2826,7 +2983,8 @@ export default function App() {
               mediaType={feedMediaType}
               selectedTag={feedTag}
               searchQuery={feedSearch}
-              shuffled={feedShuffleSeed !== null}
+              sortBy={feedSortBy}
+              sortDir={feedSortDir}
               tags={tags}
               onScopeChange={(next) => {
                 setFeedScope(next);
@@ -2839,12 +2997,25 @@ export default function App() {
               onTagChange={(next) => {
                 setFeedTag(next);
                 setFeedPage(1);
+                pushRouteUrl(buildRouteHref({ section: 'feed', feedTag: next }), true);
               }}
               onSearchChange={(q) => {
                 setFeedSearch(q);
                 setFeedPage(1);
               }}
-              onToggleShuffle={() => {
+              onSortByChange={(next) => {
+                setFeedSortBy(next);
+                if (next === 'random' && feedShuffleSeed === null) {
+                  setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                }
+                setFeedPage(1);
+              }}
+              onSortDirToggle={() => {
+                setFeedSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                setFeedPage(1);
+              }}
+              onReshuffle={() => {
+                setFeedSortBy('random');
                 setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
                 setFeedPage(1);
               }}
@@ -2867,7 +3038,8 @@ export default function App() {
               mediaType={feedMediaType}
               selectedTag=""
               searchQuery={feedSearch}
-              shuffled={feedShuffleSeed !== null}
+              sortBy={feedSortBy}
+              sortDir={feedSortDir}
               tags={[]}
               onScopeChange={() => {}}
               onMediaTypeChange={(next) => {
@@ -2879,7 +3051,19 @@ export default function App() {
                 setFeedSearch(q);
                 setFeedPage(1);
               }}
-              onToggleShuffle={() => {
+              onSortByChange={(next) => {
+                setFeedSortBy(next);
+                if (next === 'random' && feedShuffleSeed === null) {
+                  setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                }
+                setFeedPage(1);
+              }}
+              onSortDirToggle={() => {
+                setFeedSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                setFeedPage(1);
+              }}
+              onReshuffle={() => {
+                setFeedSortBy('random');
                 setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
                 setFeedPage(1);
               }}
@@ -2888,6 +3072,27 @@ export default function App() {
               onToggleFavorite={handleToggleMediaFavorite}
               onSelectPerson={openPersonProfile}
             />
+          )}
+
+          {section === 'people' && activePersonId !== null && !profilePerson && (
+            <div className="space-y-8">
+              <div className="h-5 w-32 animate-pulse rounded bg-zinc-900" />
+              <div className="grid grid-cols-1 gap-8 border-b border-zinc-800/80 pb-10 md:grid-cols-[200px_1fr]">
+                <div className="aspect-[3/4] w-44 animate-pulse rounded-2xl bg-zinc-900 md:w-full" />
+                <div className="space-y-4 py-2">
+                  <div className="h-10 w-64 animate-pulse rounded-lg bg-zinc-900" />
+                  <div className="h-4 w-48 animate-pulse rounded bg-zinc-900" />
+                </div>
+              </div>
+              <div className="grid grid-cols-2 gap-5 md:grid-cols-4">
+                {Array.from({ length: 8 }).map((_, idx) => (
+                  <div
+                    key={idx}
+                    className="aspect-[3/4] animate-pulse rounded-2xl border border-zinc-800/70 bg-[#121215]"
+                  />
+                ))}
+              </div>
+            </div>
           )}
 
           {section === 'people' && activePersonId !== null && profilePerson && (
@@ -2900,6 +3105,9 @@ export default function App() {
               mediaTotalPages={profileMediaTotalPages}
               selectedSource={profileSourceFilter}
               mediaType={profileMediaType}
+              sortBy={profileSortBy}
+              sortDir={profileSortDir}
+              shuffleSeed={profileShuffleSeed}
               clipMaxDurationSec={clipMaxDurationSec}
               loading={profileLoading}
               stashScenes={profileStashScenes}
@@ -2908,13 +3116,32 @@ export default function App() {
               whisparrLoading={profileWhisparrLoading}
               downloadSources={downloadSchedules.filter((s) => s.person_id === profilePerson.id)}
               downloadProfiles={downloadProfiles}
-              onBack={() => setActivePersonId(null)}
+              onBack={() => {
+                setActivePersonId(null);
+                pushRouteUrl(sectionHref('people'));
+              }}
               onSelectSource={(src) => {
                 setProfileSourceFilter(src);
                 setProfileMediaPage(1);
               }}
               onSelectMediaType={(mt) => {
                 setProfileMediaType(mt);
+                setProfileMediaPage(1);
+              }}
+              onSortByChange={(next) => {
+                setProfileSortBy(next);
+                if (next === 'random' && profileShuffleSeed === null) {
+                  setProfileShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                }
+                setProfileMediaPage(1);
+              }}
+              onSortDirToggle={() => {
+                setProfileSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                setProfileMediaPage(1);
+              }}
+              onReshuffle={() => {
+                setProfileSortBy('random');
+                setProfileShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
                 setProfileMediaPage(1);
               }}
               onPageChange={setProfileMediaPage}
@@ -3008,10 +3235,7 @@ export default function App() {
               onPreviewProfile={handlePreviewDiscoverProfile}
               onFollow={handleFollowDiscoveredSubject}
               onOpenPerson={openPersonProfile}
-              onOpenProvidersSettings={() => {
-                setSettingsTab('providers');
-                setSection('settings');
-              }}
+              onOpenProvidersSettings={() => navigateSettingsTab('providers')}
             />
           )}
 
@@ -3031,13 +3255,12 @@ export default function App() {
                 setFeedTag(tagName);
                 setFeedPage(1);
                 setSection('feed');
+                setActivePersonId(null);
+                pushRouteUrl(buildRouteHref({ section: 'feed', feedTag: tagName }));
               }}
               onOpenPerson={openPersonProfile}
               onOpenLightbox={openLightbox}
-              onOpenIntegrationsSettings={() => {
-                setSettingsTab('integrations');
-                setSection('settings');
-              }}
+              onOpenIntegrationsSettings={() => navigateSettingsTab('integrations')}
             />
           )}
 
@@ -3050,19 +3273,15 @@ export default function App() {
               people={allPeopleOptions}
               profiles={downloadProfiles}
               schedules={downloadSchedules}
+              activeTab={downloadsTab}
+              onTabChange={navigateDownloadsTab}
               onOpenAddModal={() => setAddDownloadOpen(true)}
               onRefresh={() => void refreshDownloadQueue()}
               onExpandJob={handleExpandDownloadJob}
               onRetryJob={handleRetryDownloadJob}
               onCancelJob={handleCancelDownloadJob}
-              onOpenCookiesSettings={() => {
-                setSettingsTab('cookies');
-                setSection('settings');
-              }}
-              onOpenSourcesSettings={() => {
-                setSettingsTab('sources_yaml');
-                setSection('settings');
-              }}
+              onOpenCookiesSettings={() => navigateSettingsTab('cookies')}
+              onOpenSourcesSettings={() => navigateSettingsTab('sources_yaml')}
               onCreateProfile={handleCreateDownloadProfile}
               onUpdateProfile={handleUpdateDownloadProfile}
               onDeleteProfile={handleDeleteDownloadProfile}
@@ -3090,16 +3309,21 @@ export default function App() {
                     { id: 'architecture', label: 'System & Volumes' },
                   ] as const
                 ).map((tab) => (
-                  <button
+                  <a
                     key={tab.id}
-                    type="button"
-                    onClick={() => setSettingsTab(tab.id)}
+                    href={settingsTabHref(tab.id)}
+                    onClick={(e) => {
+                      if (isModifiedClick(e)) return;
+                      e.preventDefault();
+                      navigateSettingsTab(tab.id);
+                    }}
+                    aria-current={settingsTab === tab.id ? 'page' : undefined}
                     className={`whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
                       settingsTab === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
                     }`}
                   >
                     {tab.label}
-                  </button>
+                  </a>
                 ))}
               </div>
 

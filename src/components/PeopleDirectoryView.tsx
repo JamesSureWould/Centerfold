@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { ChevronLeft, ChevronRight, Heart, Plus, Search, UserCheck, UserPlus } from 'lucide-react';
+import { isModifiedClick, personHref } from '../lib/router';
 import type { PeopleSortField, Person, SortDirection } from '../types/centerfold';
 
 interface PeopleDirectoryViewProps {
@@ -145,12 +146,23 @@ export function PeopleDirectoryView({
             const portraitSrc = person.avatar_thumb_url || person.preview_portrait_url || null;
             const hasPortrait = Boolean(portraitSrc && !brokenImages[person.id]);
 
+            const href = personHref(person.id);
+
             return (
               <article
                 key={person.id}
-                onClick={() => onSelectPerson(person.id)}
-                className="group relative cursor-pointer overflow-hidden rounded-2xl border border-zinc-800/90 bg-[#121215] transition-colors hover:border-zinc-700"
+                className="group relative overflow-hidden rounded-2xl border border-zinc-800/90 bg-[#121215] transition-colors hover:border-zinc-700"
               >
+                <a
+                  href={href}
+                  onClick={(e) => {
+                    if (isModifiedClick(e)) return;
+                    e.preventDefault();
+                    onSelectPerson(person.id);
+                  }}
+                  aria-label={`Open ${person.display_name} profile`}
+                  className="absolute inset-0 z-10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-rose-500"
+                />
                 <div className="relative aspect-[3/4] w-full overflow-hidden bg-zinc-900">
                   {hasPortrait && portraitSrc ? (
                     <img
@@ -178,7 +190,7 @@ export function PeopleDirectoryView({
                   />
 
                   {/* Top Action Affordances */}
-                  <div className="absolute top-3 right-3 flex items-center gap-1.5">
+                  <div className="absolute top-3 right-3 z-20 flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={(e) => {
@@ -213,7 +225,7 @@ export function PeopleDirectoryView({
                   </div>
 
                   {/* Clean Unboxed Footer */}
-                  <div className="absolute inset-x-0 bottom-0 p-5">
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 p-5">
                     <h2 className="font-editorial text-xl font-semibold tracking-tight text-white">
                       {person.display_name}
                     </h2>

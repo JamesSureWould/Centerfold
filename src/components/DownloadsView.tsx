@@ -10,6 +10,12 @@ import {
   Terminal,
   XCircle,
 } from 'lucide-react';
+import {
+  downloadsTabHref,
+  isModifiedClick,
+  settingsTabHref,
+  type DownloadsSubTab,
+} from '../lib/router';
 import { DownloadProfilesView } from './DownloadProfilesView';
 import { SchedulerView } from './SchedulerView';
 import type {
@@ -23,7 +29,7 @@ import type {
 } from '../types/centerfold';
 
 type QueueStatusFilter = 'all' | 'queued' | 'running' | 'completed' | 'failed';
-export type DownloadsSubTab = 'queue' | 'scheduler' | 'profiles';
+export type { DownloadsSubTab };
 
 interface DownloadsViewProps {
   jobs: JobRecord[];
@@ -33,6 +39,8 @@ interface DownloadsViewProps {
   people: Person[];
   profiles: DownloadSourceProfile[];
   schedules: DownloadSchedule[];
+  activeTab?: DownloadsSubTab;
+  onTabChange?: (tab: DownloadsSubTab) => void;
   onOpenAddModal: () => void;
   onRefresh: () => void;
   onExpandJob: (jobId: string) => Promise<void>;
@@ -88,6 +96,8 @@ export function DownloadsView({
   people,
   profiles,
   schedules,
+  activeTab: controlledTab,
+  onTabChange,
   onOpenAddModal,
   onRefresh,
   onExpandJob,
@@ -104,7 +114,12 @@ export function DownloadsView({
   onDeleteSchedule,
   onRunScheduleNow,
 }: DownloadsViewProps) {
-  const [activeTab, setActiveTab] = useState<DownloadsSubTab>('queue');
+  const [localTab, setLocalTab] = useState<DownloadsSubTab>('queue');
+  const activeTab = controlledTab ?? localTab;
+  const setActiveTab = (next: DownloadsSubTab) => {
+    setLocalTab(next);
+    onTabChange?.(next);
+  };
   const [statusFilter, setStatusFilter] = useState<QueueStatusFilter>('all');
   const [openLogIds, setOpenLogIds] = useState<Record<string, boolean>>({});
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
@@ -170,26 +185,34 @@ export function DownloadsView({
           <p className="mt-2 text-sm text-zinc-400">
             SQLite-backed staging queue routing URLs through gallery-dl and yt-dlp into{' '}
             <span className="font-mono text-zinc-300">/data/_Inbox/</span>, deduplicating by SHA-256, and auto-sorting via{' '}
-            <button
-              type="button"
-              onClick={onOpenSourcesSettings}
+            <a
+              href={settingsTabHref('sources_yaml')}
+              onClick={(e) => {
+                if (isModifiedClick(e)) return;
+                e.preventDefault();
+                onOpenSourcesSettings();
+              }}
               className="font-mono text-zinc-200 underline decoration-zinc-700 underline-offset-4 hover:decoration-rose-500"
             >
               sources.yaml
-            </button>
+            </a>
             .
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onOpenCookiesSettings}
+          <a
+            href={settingsTabHref('cookies')}
+            onClick={(e) => {
+              if (isModifiedClick(e)) return;
+              e.preventDefault();
+              onOpenCookiesSettings();
+            }}
             className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#121215] px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white"
           >
             <KeyRound className="h-3.5 w-3.5 text-zinc-400" />
             <span>{cookiesConfigured ? 'cookies.txt active' : 'Configure cookies.txt'}</span>
-          </button>
+          </a>
 
           <button
             type="button"
@@ -221,10 +244,14 @@ export function DownloadsView({
             { id: 'profiles', label: `Source Settings (${profiles.length})` },
           ] as const
         ).map((tab) => (
-          <button
+          <a
             key={tab.id}
-            type="button"
-            onClick={() => setActiveTab(tab.id)}
+            href={downloadsTabHref(tab.id)}
+            onClick={(e) => {
+              if (isModifiedClick(e)) return;
+              e.preventDefault();
+              setActiveTab(tab.id);
+            }}
             className={`whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
               activeTab === tab.id
                 ? 'bg-zinc-800 text-white'
@@ -232,7 +259,7 @@ export function DownloadsView({
             }`}
           >
             {tab.label}
-          </button>
+          </a>
         ))}
       </div>
 
@@ -419,15 +446,19 @@ export function DownloadsView({
                               <span>Retry</span>
                             </button>
                           )}
-                          {job.status === 'queued' && (
+                          {(job.status === 'queued' || job.status === 'running') && (
                             <button
                               type="button"
                               disabled={busyJobId === job.id}
                               onClick={() => void handleCancel(job.id)}
-                              className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 py-1 text-xs text-zinc-400 hover:border-rose-500/40 hover:text-rose-300 disabled:opacity-50"
+                              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 text-xs font-medium transition-colors disabled:opacity-50 ${
+                                job.status === 'running'
+                                  ? 'border-rose-500/40 bg-rose-950/30 text-rose-300 hover:border-rose-400 hover:bg-rose-950/50 hover:text-rose-200'
+                                  : 'border-zinc-800 text-zinc-400 hover:border-rose-500/40 hover:text-rose-300'
+                              }`}
                             >
                               <XCircle className="h-3.5 w-3.5" />
-                              <span>Cancel</span>
+                              <span>{busyJobId === job.id ? 'Cancelling…' : 'Cancel'}</span>
                             </button>
                           )}
                           <button

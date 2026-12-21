@@ -10,6 +10,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { isModifiedClick, personHref } from '../lib/router';
 import type {
   HubTag,
   HubTagCreatePayload,
@@ -576,10 +577,14 @@ export function TagsView({
                     ) : (
                       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                         {detail.people.map((person) => (
-                          <button
+                          <a
                             key={person.id}
-                            type="button"
-                            onClick={() => onOpenPerson(person.id)}
+                            href={personHref(person.id)}
+                            onClick={(e) => {
+                              if (isModifiedClick(e)) return;
+                              e.preventDefault();
+                              onOpenPerson(person.id);
+                            }}
                             className="flex items-center gap-3 rounded-lg border border-zinc-800/80 bg-[#09090B] p-2 text-left transition-colors hover:border-zinc-700"
                           >
                             <div className="h-10 w-8 shrink-0 overflow-hidden rounded bg-zinc-900">
@@ -603,7 +608,7 @@ export function TagsView({
                                 {person.media_counts.total} files
                               </div>
                             </div>
-                          </button>
+                          </a>
                         ))}
                       </div>
                     )}

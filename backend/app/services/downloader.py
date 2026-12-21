@@ -5,7 +5,10 @@ from __future__ import annotations
 import logging
 import re
 import shutil
+import signal
 import subprocess
+import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal
@@ -44,6 +47,61 @@ _VIDEO_HOSTS = frozenset({
 
 _VIDEO_PATH_HINTS = re.compile(r"(?i)(?:/reel/|/reels/|/shorts/|/video/|/watch\b|\.(?:mp4|webm|m3u8|mov|mkv)$)")
 _CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+_NON_MEDIA_EXTENSIONS = frozenset({
+    ".json",
+    ".part",
+    ".tmp",
+    ".ytdl",
+    ".txt",
+    ".description",
+    ".nfo",
+    ".sqlite",
+    ".sqlite3",
+})
+
+
+def _classify_gallery_dl_line(
+    line: str,
+    staging_dir: Path,
+) -> tuple[Literal["downloaded", "skipped", "other"], Path | None]:
+    """
+    Classify a single stdout line from gallery-dl (with output.mode=pipe, output.shorten=false):
+      - Skipped / already-archived files start with '# ' (e.g. '# /data/_Inbox/<job>/.../file.jpg')
+      - Newly downloaded media files print their path inside staging_dir without '#' or '[' prefixes
+      - Logger / status lines (e.g. '[instagram][warning] ...') return ('other', None)
+    """
+    clean = line.strip()
+    if not clean:
+        return "other", None
+
+    if clean.startswith("# ") or clean.startswith("#\t"):
+        remainder = clean[1:].strip()
+        if remainder and ("/" in remainder or "\\" in remainder):
+            return "skipped", None
+        return "other", None
+
+    if clean.startswith("[") or clean.startswith("#"):
+        return "other", None
+
+    staging_prefixes = (
+        str(staging_dir).rstrip("/") + "/",
+        str(staging_dir.resolve()).rstrip("/") + "/",
+    )
+    candidate: Path | None = None
+    if any(clean.startswith(prefix) for prefix in staging_prefixes):
+        candidate = Path(clean)
+    elif "/" in clean:
+        rel_candidate = staging_dir / clean
+        if rel_candidate.is_file():
+            candidate = rel_candidate
+
+    if candidate is None:
+        return "other", None
+
+    if candidate.suffix.lower() in _NON_MEDIA_EXTENSIONS:
+        return "other", None
+
+    return "downloaded", candidate
 
 
 class InvalidDownloadUrlError(ValueError):
@@ -57,6 +115,13 @@ class DownloadExecutionError(RuntimeError):
         super().__init__(message)
         self.retryable = retryable
         self.exit_code = exit_code
+
+
+class DownloadCancelledError(DownloadExecutionError):
+    """Raised when an active download job is cancelled by the user."""
+
+    def __init__(self, message: str = "Download cancelled by user.") -> None:
+        super().__init__(message, retryable=False, exit_code=None)
 
 
 def validate_download_url(raw_url: str) -> tuple[str, str]:
@@ -132,6 +197,8 @@ class DownloadRunOutcome:
     profile_slug: str | None = None
     max_items_applied: int | None = None
     reached_item_limit: bool = False
+    downloaded_items: int = 0
+    skipped_archived: int = 0
 
 
 class DownloadRunner:
@@ -222,6 +289,10 @@ class DownloadRunner:
                 "--write-metadata",
                 "--no-mtime",
                 "-o",
+                "output.mode=pipe",
+                "-o",
+                "output.shorten=false",
+                "-o",
                 "extractor.reddit.api=rest",
                 "-o",
                 "extractor.reddit.browser=firefox",
@@ -230,7 +301,12 @@ class DownloadRunner:
                 "-d",
                 str(staging_dir),
             ]
-            if effective_max_items is not None:
+            # When incremental archive is active, omit --range because gallery-dl's --range
+            # counts skipped/already-archived items too and would stop before reaching older
+            # un-downloaded items (e.g. item 26+). Instead, run() counts newly downloaded
+            # files live and stops gallery-dl cleanly via SIGINT once effective_max_items
+            # new items have been fetched.
+            if effective_max_items is not None and not use_archive:
                 cmd.extend(["--range", f"1-{effective_max_items}"])
             if media_filter == "images":
                 cmd.extend(["--filter", "extension not in ('mp4', 'webm', 'mov', 'mkv', 'm4v')"])
@@ -283,16 +359,22 @@ class DownloadRunner:
         profile: Any | None = None,
         max_items_override: int | None = None,
         unlimited: bool = False,
+        cancel_event: threading.Event | None = None,
         log_callback: Callable[[str, str], None] | None = None,
     ) -> DownloadRunOutcome:
         """
         Run gallery-dl or yt-dlp strictly inside /data/_Inbox/<job_id>/.
         Streams stdout/stderr lines live to log_callback(message, level).
         Treats yt-dlp exit code 101 ('Maximum download limit reached') as a clean success.
+        Terminates the subprocess promptly if cancel_event is triggered while running.
         """
         def _emit(msg: str, level: str = "INFO") -> None:
             if log_callback:
                 log_callback(msg, level)
+
+        if cancel_event is not None and cancel_event.is_set():
+            _emit("Download cancelled before process launch.", "WARNING")
+            raise DownloadCancelledError()
 
         binary = shutil.which(tool)
         if binary is None:
@@ -317,16 +399,25 @@ class DownloadRunner:
             max_items_override=max_items_override,
             unlimited=unlimited,
         )
+        use_archive = bool(getattr(profile, "use_archive", False)) if profile is not None else False
+        enforce_live_backfill_cap = (
+            tool == "gallery-dl" and use_archive and effective_max_items is not None
+        )
         profile_slug = str(getattr(profile, "slug", "default")) if profile is not None else None
         limit_note = (
-            f", max_items={effective_max_items}"
-            if effective_max_items is not None
-            else ", max_items=unlimited"
+            f", max_new_items={effective_max_items}"
+            if (effective_max_items is not None and use_archive)
+            else (
+                f", max_items={effective_max_items}"
+                if effective_max_items is not None
+                else ", max_items=unlimited"
+            )
         )
         profile_note = f", profile={profile_slug}" if profile_slug else ""
+        archive_note = ", archive=enabled" if use_archive else ""
         _emit(
             f"Starting {tool} into /data/_Inbox/{staging_dir.name}/ "
-            f"(cookies={'enabled' if used_cookies else 'none'}, metadata=enabled{profile_note}{limit_note}).",
+            f"(cookies={'enabled' if used_cookies else 'none'}, metadata=enabled{archive_note}{profile_note}{limit_note}).",
             "INFO",
         )
 
@@ -341,8 +432,76 @@ class DownloadRunner:
             shell=False,
         )
 
+        done_event = threading.Event()
+        watcher: threading.Thread | None = None
+        if cancel_event is not None:
+            def _watch_cancellation() -> None:
+                while not done_event.is_set():
+                    if cancel_event.wait(timeout=0.1):
+                        if not done_event.is_set():
+                            try:
+                                if proc.poll() is None:
+                                    proc.terminate()
+                                    try:
+                                        proc.wait(timeout=3.0)
+                                    except subprocess.TimeoutExpired:
+                                        if proc.poll() is None:
+                                            proc.kill()
+                            except OSError:
+                                pass
+                        return
+
+            watcher = threading.Thread(
+                target=_watch_cancellation,
+                name=f"centerfold-cancel-{job_id[:12]}",
+                daemon=True,
+            )
+            watcher.start()
+
+        def _graceful_stop_for_limit(last_downloaded: Path | None) -> None:
+            # Give gallery-dl's per-file postprocessor (--write-metadata + archive.add)
+            # a short window to finish writing the Nth item's sidecar before sending SIGINT.
+            if last_downloaded is not None and last_downloaded.is_file():
+                sidecar = Path(f"{last_downloaded}.json")
+                deadline = time.monotonic() + 0.6
+                while time.monotonic() < deadline and not sidecar.is_file():
+                    time.sleep(0.05)
+                # Brief extra beat so archive.add() completes after sidecar write
+                time.sleep(0.05)
+
+            if proc.poll() is not None:
+                return
+            try:
+                if hasattr(signal, "SIGINT") and hasattr(proc, "send_signal"):
+                    proc.send_signal(signal.SIGINT)
+                else:
+                    proc.terminate()
+            except OSError:
+                return
+            try:
+                proc.wait(timeout=8.0)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=3.0)
+            except (OSError, subprocess.TimeoutExpired):
+                if proc.poll() is None:
+                    try:
+                        proc.kill()
+                    except OSError:
+                        pass
+
         line_count = 0
+        emitted_log_count = 0
         tail_errors: list[str] = []
+        downloaded_paths: set[str] = set()
+        skipped_archived = 0
+        logged_skips = 0
+        limit_stop_triggered = False
+
         try:
             assert proc.stdout is not None
             for raw_line in proc.stdout:
@@ -350,13 +509,44 @@ class DownloadRunner:
                 if not line:
                     continue
                 line_count += 1
+
+                suppress_log = False
+                last_dl_path: Path | None = None
+                if tool == "gallery-dl":
+                    kind, dl_path = _classify_gallery_dl_line(line, staging_dir)
+                    if kind == "skipped":
+                        skipped_archived += 1
+                        logged_skips += 1
+                        if logged_skips > 10:
+                            suppress_log = True
+                    elif kind == "downloaded" and dl_path is not None:
+                        downloaded_paths.add(str(dl_path))
+                        last_dl_path = dl_path
+                else:
+                    if "has already been recorded in the archive" in line.lower():
+                        skipped_archived += 1
+                        logged_skips += 1
+                        if logged_skips > 10:
+                            suppress_log = True
+
                 level = "ERROR" if ("error:" in line.lower() or "traceback" in line.lower()) else "INFO"
                 if "warning:" in line.lower():
                     level = "WARNING"
                 if level == "ERROR":
                     tail_errors.append(line)
-                if line_count <= 400:
+
+                if not suppress_log and emitted_log_count < 400:
+                    emitted_log_count += 1
                     _emit(f"[{tool}] {line}", level)
+
+                if (
+                    enforce_live_backfill_cap
+                    and effective_max_items is not None
+                    and len(downloaded_paths) >= effective_max_items
+                ):
+                    limit_stop_triggered = True
+                    _graceful_stop_for_limit(last_dl_path)
+                    break
 
             exit_code = proc.wait(timeout=self.timeout_sec)
         except subprocess.TimeoutExpired as exc:
@@ -366,9 +556,26 @@ class DownloadRunner:
                 f"{tool} timed out after {self.timeout_sec}s.",
                 retryable=True,
             ) from exc
+        finally:
+            done_event.set()
+            if proc.stdout is not None and hasattr(proc.stdout, "close"):
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+            if watcher is not None:
+                watcher.join(timeout=1.0)
 
-        # yt-dlp returns exit code 101 cleanly when --max-downloads limit is reached
-        reached_limit = tool == "yt-dlp" and exit_code == 101 and effective_max_items is not None
+        if cancel_event is not None and cancel_event.is_set():
+            _emit(f"{tool} terminated after user cancellation.", "WARNING")
+            raise DownloadCancelledError()
+
+        # yt-dlp returns exit code 101 cleanly when --max-downloads limit is reached;
+        # gallery-dl backfill stops cleanly via SIGINT once effective_max_items new files finish.
+        reached_limit = (
+            (tool == "yt-dlp" and exit_code == 101 and effective_max_items is not None)
+            or limit_stop_triggered
+        )
         if exit_code != 0 and not reached_limit:
             err_hint = tail_errors[-1] if tail_errors else f"exited with status {exit_code}"
             raise DownloadExecutionError(
@@ -377,10 +584,25 @@ class DownloadRunner:
                 exit_code=exit_code,
             )
 
-        if reached_limit:
-            _emit(f"{tool} stopped cleanly after reaching max_items={effective_max_items} (exit code 101).", "INFO")
+        skip_note = (
+            f"; skipped {skipped_archived} already-archived item(s)"
+            if skipped_archived > 0
+            else ""
+        )
+        if limit_stop_triggered:
+            _emit(
+                f"{tool} stopped cleanly after downloading {len(downloaded_paths)} new item(s) "
+                f"(backfill limit={effective_max_items}{skip_note}).",
+                "INFO",
+            )
+        elif reached_limit:
+            _emit(
+                f"{tool} stopped cleanly after reaching max_items={effective_max_items} "
+                f"(exit code 101{skip_note}).",
+                "INFO",
+            )
         else:
-            _emit(f"{tool} finished cleanly (exit code 0).", "INFO")
+            _emit(f"{tool} finished cleanly (exit code 0{skip_note}).", "INFO")
 
         return DownloadRunOutcome(
             tool=tool,
@@ -391,4 +613,6 @@ class DownloadRunner:
             profile_slug=profile_slug,
             max_items_applied=effective_max_items,
             reached_item_limit=reached_limit,
+            downloaded_items=len(downloaded_paths),
+            skipped_archived=skipped_archived,
         )

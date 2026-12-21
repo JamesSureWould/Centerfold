@@ -114,8 +114,11 @@ class DownloadProfilesAndRunnerTests(unittest.TestCase):
         )
         self.assertFalse(used_cookies)
         self.assertEqual(cmd[0], "gallery-dl")
-        self.assertIn("--range", cmd)
-        self.assertEqual(cmd[cmd.index("--range") + 1], "1-100")
+        # When use_archive=True, gallery-dl omits --range so backfill skips archived items
+        # and continues to older un-downloaded posts (e.g. item 26+).
+        self.assertNotIn("--range", cmd)
+        self.assertIn("output.mode=pipe", cmd)
+        self.assertIn("output.shorten=false", cmd)
         self.assertIn("--sleep-request", cmd)
         self.assertEqual(cmd[cmd.index("--sleep-request") + 1], "2.50")
         self.assertIn("--download-archive", cmd)
@@ -124,7 +127,17 @@ class DownloadProfilesAndRunnerTests(unittest.TestCase):
         self.assertEqual(cmd[-2], "--")
         self.assertEqual(cmd[-1], "https://instagram.com/clairedelacroix/")
 
-        # Schedule/job override takes precedence over profile max_items
+        # When use_archive=False, gallery-dl falls back to --range 1-N (and honors max_items_override)
+        ig.use_archive = False
+        cmd_no_archive, _ = self.runner.build_command(
+            tool="gallery-dl",
+            url="https://instagram.com/clairedelacroix/",
+            staging_dir=staging,
+            profile=ig,
+        )
+        self.assertIn("--range", cmd_no_archive)
+        self.assertEqual(cmd_no_archive[cmd_no_archive.index("--range") + 1], "1-100")
+
         cmd_override, _ = self.runner.build_command(
             tool="gallery-dl",
             url="https://instagram.com/clairedelacroix/",

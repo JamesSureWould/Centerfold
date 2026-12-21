@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
+  ArrowDownWideNarrow,
   ArrowLeft,
+  ArrowUpNarrowWide,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +14,7 @@ import {
   Loader2,
   Radar,
   Search,
+  Shuffle,
   SlidersHorizontal,
   UserCheck,
   UserPlus,
@@ -22,16 +25,19 @@ import type {
   DownloadSchedulePayload,
   DownloadSourceProfile,
   MediaItem,
+  MediaSortBy,
   MediaTypeFilter,
   Person,
   PersonDownloadSourcesSyncResponse,
   ScheduleRunResponse,
+  SortDirection,
   SourceBucket,
   StashPersonScenesResponse,
   StashScene,
   WhisparrActionResponse,
   WhisparrPerformerStatusResponse,
 } from '../types/centerfold';
+import { isModifiedClick, sectionHref } from '../lib/router';
 import { MasonryGrid } from './MasonryGrid';
 import { PersonDownloadSourcesSection } from './PersonDownloadSourcesSection';
 
@@ -44,6 +50,9 @@ interface PersonProfilePageProps {
   mediaTotalPages: number;
   selectedSource: string;
   mediaType: MediaTypeFilter;
+  sortBy: MediaSortBy;
+  sortDir: SortDirection;
+  shuffleSeed: number | null;
   clipMaxDurationSec: number;
   loading: boolean;
   stashScenes: StashPersonScenesResponse | null;
@@ -55,6 +64,9 @@ interface PersonProfilePageProps {
   onBack: () => void;
   onSelectSource: (source: string) => void;
   onSelectMediaType: (mediaType: MediaTypeFilter) => void;
+  onSortByChange: (sortBy: MediaSortBy) => void;
+  onSortDirToggle: () => void;
+  onReshuffle: () => void;
   onPageChange: (page: number) => void;
   onStashPageChange: (page: number) => void;
   onMonitorWhisparr: (person: Person) => Promise<WhisparrActionResponse>;
@@ -106,6 +118,9 @@ export function PersonProfilePage({
   mediaTotalPages,
   selectedSource,
   mediaType,
+  sortBy,
+  sortDir,
+  shuffleSeed,
   clipMaxDurationSec,
   loading,
   stashScenes,
@@ -117,6 +132,9 @@ export function PersonProfilePage({
   onBack,
   onSelectSource,
   onSelectMediaType,
+  onSortByChange,
+  onSortDirToggle,
+  onReshuffle,
   onPageChange,
   onStashPageChange,
   onMonitorWhisparr,
@@ -177,14 +195,40 @@ export function PersonProfilePage({
     if (!stashScenes?.matched || stashScenes.scenes.length === 0) return [];
     if (selectedSource !== 'All' && !isStashSourceActive) return [];
     if (mediaType === 'photos') return [];
+    let filtered = stashScenes.scenes;
     if (mediaType === 'clips') {
-      return stashScenes.scenes.filter((scene) => isShortStashScene(scene, clipMaxDurationSec));
+      filtered = filtered.filter((scene) => isShortStashScene(scene, clipMaxDurationSec));
+    } else if (mediaType === 'videos') {
+      filtered = filtered.filter((scene) => !isShortStashScene(scene, clipMaxDurationSec));
     }
-    if (mediaType === 'videos') {
-      return stashScenes.scenes.filter((scene) => !isShortStashScene(scene, clipMaxDurationSec));
+    if (sortBy === 'random') {
+      const copy = [...filtered];
+      let s = (shuffleSeed ?? 1337) % 2147483647;
+      if (s <= 0) s += 2147483646;
+      for (let i = copy.length - 1; i > 0; i--) {
+        s = (s * 16807) % 2147483647;
+        const j = s % (i + 1);
+        [copy[i], copy[j]] = [copy[j], copy[i]];
+      }
+      return copy;
     }
-    return stashScenes.scenes;
-  }, [stashScenes, selectedSource, isStashSourceActive, mediaType, clipMaxDurationSec]);
+    const mult = sortDir === 'asc' ? 1 : -1;
+    return [...filtered].sort((a, b) => {
+      const da = a.date || '';
+      const db = b.date || '';
+      if (da !== db) return da.localeCompare(db) * mult;
+      return a.id.localeCompare(b.id) * mult;
+    });
+  }, [
+    stashScenes,
+    selectedSource,
+    isStashSourceActive,
+    mediaType,
+    clipMaxDurationSec,
+    sortBy,
+    sortDir,
+    shuffleSeed,
+  ]);
 
   // Combined photo / clip / video totals for header stats
   const stashShortCount = useMemo(() => {
@@ -240,14 +284,18 @@ export function PersonProfilePage({
     <div className="space-y-10">
       {/* Back Nav */}
       <div>
-        <button
-          type="button"
-          onClick={onBack}
+        <a
+          href={sectionHref('people')}
+          onClick={(e) => {
+            if (isModifiedClick(e)) return;
+            e.preventDefault();
+            onBack();
+          }}
           className="inline-flex items-center gap-2 text-xs font-medium text-zinc-400 transition-colors hover:text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           Back to People
-        </button>
+        </a>
       </div>
 
       {/* Editorial Profile Header */}
@@ -544,26 +592,66 @@ export function PersonProfilePage({
           )}
         </div>
 
-        <div className="flex items-center gap-1 self-start rounded-lg border border-zinc-800/80 bg-[#121215] p-1 lg:self-auto">
-          {(
-            [
-              { id: 'all', label: 'All' },
-              { id: 'photos', label: 'Photos' },
-              { id: 'clips', label: 'Clips' },
-              { id: 'videos', label: 'Videos' },
-            ] as const
-          ).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => onSelectMediaType(tab.id)}
-              className={`whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                mediaType === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
-              }`}
+        <div className="flex flex-wrap items-center gap-2 self-start lg:self-auto">
+          <div className="flex items-center gap-1 rounded-lg border border-zinc-800/80 bg-[#121215] p-1">
+            {(
+              [
+                { id: 'all', label: 'All' },
+                { id: 'photos', label: 'Photos' },
+                { id: 'clips', label: 'Clips' },
+                { id: 'videos', label: 'Videos' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => onSelectMediaType(tab.id)}
+                className={`whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                  mediaType === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Sort subject media"
+              value={sortBy}
+              onChange={(e) => onSortByChange(e.target.value as MediaSortBy)}
+              className="rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs text-zinc-200 focus:border-rose-600 focus:outline-none"
             >
-              {tab.label}
-            </button>
-          ))}
+              <option value="date_added">Sort: Date Added</option>
+              <option value="original_date">Sort: Original Date</option>
+              <option value="random">Sort: Random</option>
+            </select>
+
+            {sortBy === 'random' ? (
+              <button
+                type="button"
+                onClick={onReshuffle}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-600/60 bg-rose-600/15 px-3 py-2 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-600/25"
+              >
+                <Shuffle className="h-3.5 w-3.5" />
+                Reshuffle
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onSortDirToggle}
+                title={sortDir === 'desc' ? 'Showing newest first' : 'Showing oldest first'}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white"
+              >
+                {sortDir === 'desc' ? (
+                  <ArrowDownWideNarrow className="h-3.5 w-3.5 text-zinc-400" />
+                ) : (
+                  <ArrowUpNarrowWide className="h-3.5 w-3.5 text-zinc-400" />
+                )}
+                {sortDir === 'desc' ? 'Newest' : 'Oldest'}
+              </button>
+            )}
+          </div>
         </div>
       </section>
 

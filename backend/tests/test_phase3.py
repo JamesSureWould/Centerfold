@@ -9,6 +9,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -23,6 +25,7 @@ from app.db.database import Database
 from app.db.repositories import JobRepository, MediaRepository, PeopleRepository
 from app.services.cookies import delete_cookies_file, get_cookies_status, save_cookies_file
 from app.services.downloader import (
+    DownloadCancelledError,
     DownloadExecutionError,
     DownloadRunOutcome,
     DownloadRunner,
@@ -30,7 +33,7 @@ from app.services.downloader import (
     detect_tool,
     validate_download_url,
 )
-from app.services.media_processor import MediaProcessor
+from app.services.media_processor import MediaProcessor, normalize_original_date
 from app.services.scanner import LibraryScanner
 from app.services.staging import StagingPipeline, load_sidecar_metadata
 from app.services.worker import BackgroundWorker
@@ -115,6 +118,7 @@ class _FakeDownloadRunner(DownloadRunner):
         max_items_override=None,
         unlimited: bool = False,
         log_callback=None,
+        cancel_event=None,
     ) -> DownloadRunOutcome:  # type: ignore[override]
         self.calls += 1
         staging_dir = self.storage.resolve_inbox_job_dir(job_id)
@@ -517,6 +521,343 @@ class Phase3DownloadAndStagingTest(unittest.TestCase):
             self.assertIsNotNone(preserved)
             self.assertEqual(preserved["status"], "completed")
             self.assertIsNone(preserved["max_items"])
+
+    def test_cancel_running_download_job_terminates_process_and_cleans_inbox(self) -> None:
+        from unittest import mock
+
+        # 1. Verify DownloadRunner.run terminates an active subprocess when cancel_event is set
+        runner = DownloadRunner(storage=self.storage, cookies_path=self.config_dir / "cookies.txt")
+        cancel_ev = threading.Event()
+
+        def _trigger_cancel() -> None:
+            time.sleep(0.15)
+            cancel_ev.set()
+
+        real_popen = subprocess.Popen
+
+        def _spawn_sleeper(*_args, **_kwargs):
+            return real_popen(
+                [sys.executable, "-c", "import time; print('working', flush=True); time.sleep(15)"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+            )
+
+        t = threading.Thread(target=_trigger_cancel, daemon=True)
+        t.start()
+        started = time.monotonic()
+        with mock.patch("app.services.downloader.shutil.which", return_value="/usr/bin/gallery-dl"):
+            with mock.patch("app.services.downloader.subprocess.Popen", side_effect=_spawn_sleeper):
+                with self.assertRaises(DownloadCancelledError) as ctx:
+                    runner.run(
+                        job_id="download-cancel-proc",
+                        url="https://www.instagram.com/p/CANCEL123/",
+                        tool="gallery-dl",
+                        cancel_event=cancel_ev,
+                    )
+        elapsed = time.monotonic() - started
+        self.assertFalse(ctx.exception.retryable)
+        self.assertLess(elapsed, 4.0)
+
+        # 2. Verify BackgroundWorker.cancel_job cancels an in-progress job, cleans inbox, and prevents retries
+        entered_run = threading.Event()
+
+        class _BlockingRunner(DownloadRunner):
+            def run(
+                self,
+                *,
+                job_id: str,
+                url: str,
+                tool: str,
+                profile=None,
+                max_items_override=None,
+                unlimited: bool = False,
+                log_callback=None,
+                cancel_event=None,
+            ) -> DownloadRunOutcome:  # type: ignore[override]
+                staging_dir = self.storage.resolve_inbox_job_dir(job_id)
+                (staging_dir / "partial.part").write_bytes(b"incomplete-download")
+                entered_run.set()
+                assert cancel_event is not None
+                cancel_event.wait(timeout=5.0)
+                if cancel_event.is_set():
+                    raise DownloadCancelledError("Download cancelled by user.")
+                return DownloadRunOutcome(tool=tool, staging_dir=staging_dir, exit_code=0, used_cookies=False, log_lines=0)  # type: ignore[arg-type]
+
+        pipeline = ClassificationPipeline(stage1=_StaticStage1Stub(self.storage.sources_yaml_path))
+        staging = StagingPipeline(
+            storage=self.storage,
+            people_repo=self.people,
+            media_repo=self.media,
+            jobs_repo=self.jobs,
+            processor=self.processor,
+            classifier=pipeline,
+        )
+        worker = BackgroundWorker(
+            jobs_repo=self.jobs,
+            scanner=self.scanner,
+            downloader=_BlockingRunner(storage=self.storage, cookies_path=self.config_dir / "cookies.txt"),
+            staging=staging,
+            rate_limit_sec=0.0,
+            default_max_attempts=3,
+            retry_backoff_sec=0.1,
+            poll_interval_sec=0.05,
+        )
+
+        async def _scenario() -> tuple[dict, Path]:
+            await worker.start()
+            try:
+                created = await worker.enqueue_downloads(
+                    urls=["https://www.instagram.com/p/LIVE123/"],
+                    tool="gallery-dl",
+                    max_attempts=3,
+                )
+                job_id = str(created[0]["id"])
+                for _ in range(80):
+                    if entered_run.is_set():
+                        break
+                    await asyncio.sleep(0.05)
+                self.assertTrue(entered_run.is_set())
+
+                cancelled = await worker.cancel_job(job_id)
+                self.assertEqual(cancelled["status"], "cancelled")
+
+                # Wait briefly for worker thread to unwind and clean up inbox
+                inbox_path = self.media_dir / "_Inbox" / job_id
+                for _ in range(60):
+                    if not inbox_path.exists():
+                        break
+                    await asyncio.sleep(0.05)
+                return self.jobs.get_job(job_id, include_logs=True), inbox_path
+            finally:
+                await worker.stop()
+
+        final_job, inbox_path = asyncio.run(_scenario())
+        self.assertEqual(final_job["status"], "cancelled")
+        self.assertEqual(final_job["attempt_count"], 1)
+        self.assertIsNone(final_job.get("next_run_at"))
+        self.assertFalse(inbox_path.exists())
+        # Guard check: late worker status calls must never overwrite cancelled
+        self.jobs.mark_completed(str(final_job["id"]), result={"imported": 99})
+        self.assertEqual(self.jobs.get_job(str(final_job["id"]))["status"], "cancelled")
+
+    def test_media_sorting_date_added_original_date_and_random(self) -> None:
+        # 1. Original date normalization formats
+        self.assertEqual(normalize_original_date("2022:07:14 18:30:45"), "2022-07-14T18:30:45Z")
+        self.assertEqual(normalize_original_date("20210509"), "2021-05-09T00:00:00Z")
+        self.assertEqual(normalize_original_date("2023-03-01T10:00:00Z"), "2023-03-01T10:00:00Z")
+        self.assertEqual(normalize_original_date(1700000000), "2023-11-14T22:13:20Z")
+
+        # 2. Seed 3 media items whose created_at order differs from their original_date order
+        person = self.people.create_person(display_name="Sort Test Subject")
+        specs = [
+            # Added FIRST, captured LATEST
+            ("a_old_add_new_orig.jpg", "2024-01-01T00:00:00Z", "2025-06-01T12:00:00Z", 1700000000.0),
+            # Added SECOND, no captured_date -> falls back to file_mtime (2022-01-01T00:00:00Z)
+            ("b_mid_add_mtime_orig.jpg", "2024-06-01T00:00:00Z", None, 1640995200.0),
+            # Added LAST, captured EARLIEST
+            ("c_new_add_old_orig.jpg", "2025-01-01T00:00:00Z", "2019-03-15T08:00:00Z", 1735689600.0),
+        ]
+        for idx, (fname, created_at, captured_date, mtime) in enumerate(specs, start=1):
+            media_id, _ = self.media.upsert_scanned_media(
+                person_id=person["id"],
+                artist_name=None,
+                library_section="people",
+                source_id=None,
+                relative_path=f"People/Sort Test Subject/Instagram/{fname}",
+                filename=fname,
+                media_type="image",
+                mime_type="image/jpeg",
+                file_size=1024,
+                file_mtime=mtime,
+                width=800,
+                height=1000,
+                duration_sec=None,
+                fps=None,
+                sha256=f"hash-{idx}",
+                thumb_rel_path=None,
+                preview_rel_path=None,
+                captured_date=captured_date,
+            )
+            with self.db.connect() as conn:
+                conn.execute("UPDATE media_items SET created_at = ? WHERE id = ?", (created_at, media_id))
+
+        by_added_desc = [
+            i["filename"]
+            for i in self.media.list_media_paginated(person_id=person["id"], sort_by="date_added", sort_dir="desc")["items"]
+        ]
+        self.assertEqual(by_added_desc, ["c_new_add_old_orig.jpg", "b_mid_add_mtime_orig.jpg", "a_old_add_new_orig.jpg"])
+
+        by_added_asc = [
+            i["filename"]
+            for i in self.media.list_media_paginated(person_id=person["id"], sort_by="date_added", sort_dir="asc")["items"]
+        ]
+        self.assertEqual(by_added_asc, ["a_old_add_new_orig.jpg", "b_mid_add_mtime_orig.jpg", "c_new_add_old_orig.jpg"])
+
+        by_orig_desc = [
+            i["filename"]
+            for i in self.media.list_media_paginated(person_id=person["id"], sort_by="original_date", sort_dir="desc")["items"]
+        ]
+        self.assertEqual(by_orig_desc, ["a_old_add_new_orig.jpg", "b_mid_add_mtime_orig.jpg", "c_new_add_old_orig.jpg"])
+
+        by_orig_asc = [
+            i["filename"]
+            for i in self.media.list_media_paginated(person_id=person["id"], sort_by="original_date", sort_dir="asc")["items"]
+        ]
+        self.assertEqual(by_orig_asc, ["c_new_add_old_orig.jpg", "b_mid_add_mtime_orig.jpg", "a_old_add_new_orig.jpg"])
+
+        rand1 = [
+            i["filename"]
+            for i in self.media.list_media_paginated(person_id=person["id"], sort_by="random", seed=42)["items"]
+        ]
+        rand2 = [
+            i["filename"]
+            for i in self.media.list_media_paginated(person_id=person["id"], sort_by="random", seed=42)["items"]
+        ]
+        self.assertEqual(rand1, rand2)
+        self.assertEqual(set(rand1), {"a_old_add_new_orig.jpg", "b_mid_add_mtime_orig.jpg", "c_new_add_old_orig.jpg"})
+
+    def test_gallery_dl_backfill_skips_archived_grabs_new_and_continues_past_previous_batch(self) -> None:
+        from unittest import mock
+        from app.services.download_profiles import DownloadSourceProfile
+
+        # Write a tiny Python simulator that mirrors gallery-dl's real behavior:
+        # - Opens the SQLite --download-archive file
+        # - For each item in feed order:
+        #     * If already in archive: prints '# <dest_path>' (skipped)
+        #     * Otherwise: writes media + .json sidecar, inserts into archive, prints '<dest_path>'
+        # - On SIGINT (KeyboardInterrupt): commits and closes SQLite archive cleanly and exits non-zero
+        sim_script = self.root / "fake_gallery_dl.py"
+        sim_script.write_text(
+            """
+import json, sqlite3, sys, time
+from pathlib import Path
+
+args = sys.argv[1:]
+staging = Path(args[args.index("-d") + 1])
+archive_path = Path(args[args.index("--download-archive") + 1])
+feed_file = Path(args[args.index("--feed-file") + 1])
+feed = json.loads(feed_file.read_text(encoding="utf-8"))
+
+archive_path.parent.mkdir(parents=True, exist_ok=True)
+conn = sqlite3.connect(str(archive_path))
+conn.execute("CREATE TABLE IF NOT EXISTS archive (entry TEXT PRIMARY KEY)")
+conn.commit()
+
+try:
+    for item_id in feed:
+        out_dir = staging / "instagram" / "subject"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        dest = out_dir / f"{item_id}.jpg"
+        exists = conn.execute("SELECT 1 FROM archive WHERE entry = ?", (item_id,)).fetchone()
+        if exists:
+            print(f"# {dest}", flush=True)
+            continue
+        dest.write_bytes(f"bytes-{item_id}".encode("utf-8"))
+        Path(f"{dest}.json").write_text(json.dumps({"id": item_id}), encoding="utf-8")
+        conn.execute("INSERT OR IGNORE INTO archive (entry) VALUES (?)", (item_id,))
+        print(str(dest), flush=True)
+        time.sleep(0.08)
+except KeyboardInterrupt:
+    conn.commit()
+    conn.close()
+    sys.exit(1)
+
+conn.commit()
+conn.close()
+sys.exit(0)
+""".strip()
+            + "\n",
+            encoding="utf-8",
+        )
+
+        feed_file = self.root / "feed.json"
+        runner = DownloadRunner(
+            storage=self.storage,
+            cookies_path=self.config_dir / "cookies.txt",
+            archives_dir=self.config_dir / "cache" / "archives",
+        )
+        ig_profile = DownloadSourceProfile(
+            slug="instagram",
+            display_name="Instagram",
+            domains=["instagram.com"],
+            preferred_tool="gallery-dl",
+            max_items=3,
+            sleep_request_sec=0.0,
+            use_archive=True,
+        )
+
+        real_popen = subprocess.Popen
+
+        def _spawn_sim(cmd, **kwargs):
+            # Rewrite binary to python3 fake_gallery_dl.py while preserving all gallery-dl args
+            sim_cmd = [sys.executable, str(sim_script), "--feed-file", str(feed_file), *cmd[1:]]
+            return real_popen(sim_cmd, **kwargs)
+
+        def _staged_ids(job_id: str) -> list[str]:
+            job_dir = self.media_dir / "_Inbox" / job_id
+            return sorted(p.stem for p in job_dir.rglob("*.jpg"))
+
+        with mock.patch("app.services.downloader.shutil.which", return_value="/usr/bin/gallery-dl"):
+            with mock.patch("app.services.downloader.subprocess.Popen", side_effect=_spawn_sim):
+                # Run 1: Original 7 posts P1..P7 -> grabs first 3 (P1, P2, P3) and stops cleanly
+                feed_file.write_text(json.dumps(["P1", "P2", "P3", "P4", "P5", "P6", "P7"]), encoding="utf-8")
+                out1 = runner.run(
+                    job_id="backfill-run-1",
+                    url="https://www.instagram.com/subject/",
+                    tool="gallery-dl",
+                    profile=ig_profile,
+                    max_items_override=3,
+                )
+                self.assertTrue(out1.reached_item_limit)
+                self.assertEqual(out1.downloaded_items, 3)
+                self.assertEqual(out1.skipped_archived, 0)
+                self.assertEqual(_staged_ids("backfill-run-1"), ["P1", "P2", "P3"])
+
+                # Run 2: 2 brand-new posts (N1, N2) arrive at top!
+                # Must grab N1 + N2, skip already-archived P1..P3, then continue to P4 (3 new total!)
+                feed_file.write_text(
+                    json.dumps(["N1", "N2", "P1", "P2", "P3", "P4", "P5", "P6", "P7"]),
+                    encoding="utf-8",
+                )
+                out2 = runner.run(
+                    job_id="backfill-run-2",
+                    url="https://www.instagram.com/subject/",
+                    tool="gallery-dl",
+                    profile=ig_profile,
+                    max_items_override=3,
+                )
+                self.assertTrue(out2.reached_item_limit)
+                self.assertEqual(out2.downloaded_items, 3)
+                self.assertEqual(out2.skipped_archived, 3)
+                self.assertEqual(_staged_ids("backfill-run-2"), ["N1", "N2", "P4"])
+
+                # Run 3: No new posts -> skips N1, N2, P1, P2, P3, P4 (6 skipped) and grabs P5, P6, P7
+                out3 = runner.run(
+                    job_id="backfill-run-3",
+                    url="https://www.instagram.com/subject/",
+                    tool="gallery-dl",
+                    profile=ig_profile,
+                    max_items_override=3,
+                )
+                self.assertEqual(out3.downloaded_items, 3)
+                self.assertEqual(out3.skipped_archived, 6)
+                self.assertEqual(_staged_ids("backfill-run-3"), ["P5", "P6", "P7"])
+
+                # Run 4: Fully caught up -> skips all 9, downloads 0, exits cleanly
+                out4 = runner.run(
+                    job_id="backfill-run-4",
+                    url="https://www.instagram.com/subject/",
+                    tool="gallery-dl",
+                    profile=ig_profile,
+                    max_items_override=3,
+                )
+                self.assertFalse(out4.reached_item_limit)
+                self.assertEqual(out4.downloaded_items, 0)
+                self.assertEqual(out4.skipped_archived, 9)
+                self.assertEqual(_staged_ids("backfill-run-4"), [])
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 export type MediaKind = 'image' | 'video' | 'gif';
 export type MediaTypeFilter = 'all' | 'photos' | 'clips' | 'videos';
+export type MediaSortBy = 'date_added' | 'original_date' | 'random';
 export type LibrarySection = 'people' | 'artists' | 'unsorted';
 export type PeopleSortField = 'name' | 'media_count' | 'updated_at';
 export type SortDirection = 'asc' | 'desc';
@@ -88,6 +89,8 @@ export interface MediaItem {
   height: number | null;
   duration_sec: number | null;
   fps: number | null;
+  captured_date?: string | null;
+  file_mtime?: number;
   source_url: string | null;
   tags: string[];
   thumb_url: string | null;

@@ -116,6 +116,8 @@ class MediaItemOut(BaseModel):
     height: int | None = None
     duration_sec: float | None = None
     fps: float | None = None
+    captured_date: str | None = None
+    file_mtime: float = 0.0
     source_url: str | None = None
     tags: list[str] = Field(default_factory=list)
     thumb_url: str | None = None

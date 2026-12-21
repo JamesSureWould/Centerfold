@@ -309,6 +309,7 @@ class LibraryScanner:
                     height=probe.height,
                     duration_sec=probe.duration_sec,
                     fps=probe.fps,
+                    captured_date=probe.captured_date,
                     thumb_rel_path=derivatives.thumb_rel_path,
                     preview_rel_path=derivatives.preview_rel_path,
                 )

@@ -28,6 +28,7 @@ import type {
   LibrarySection,
   MediaItem,
   MediaReassignPayload,
+  MediaSortBy,
   MediaTypeFilter,
   PaginatedMediaResponse,
   PaginatedPeopleResponse,
@@ -200,6 +201,9 @@ export const centerfoldApi = {
       source?: string | null;
       mediaType?: MediaTypeFilter;
       clipMaxDurationSec?: number;
+      sortBy?: MediaSortBy;
+      sortDir?: SortDirection;
+      seed?: number | null;
       page?: number;
       pageSize?: number;
     },
@@ -210,6 +214,9 @@ export const centerfoldApi = {
     if (params?.clipMaxDurationSec) {
       query.set('clip_max_duration_sec', String(params.clipMaxDurationSec));
     }
+    if (params?.sortBy) query.set('sort_by', params.sortBy);
+    if (params?.sortDir) query.set('sort_dir', params.sortDir);
+    if (params?.seed) query.set('seed', String(params.seed));
     if (params?.page) query.set('page', String(params.page));
     if (params?.pageSize) query.set('page_size', String(params.pageSize));
     const suffix = query.toString() ? `?${query.toString()}` : '';
@@ -286,6 +293,8 @@ export const centerfoldApi = {
     favoritesOnly?: boolean;
     tag?: string | null;
     q?: string | null;
+    sortBy?: MediaSortBy;
+    sortDir?: SortDirection;
     shuffle?: boolean;
     seed?: number | null;
     page?: number;
@@ -302,7 +311,9 @@ export const centerfoldApi = {
     if (params?.favoritesOnly) query.set('favorites_only', 'true');
     if (params?.tag) query.set('tag', params.tag);
     if (params?.q) query.set('q', params.q);
-    if (params?.shuffle) query.set('shuffle', 'true');
+    if (params?.sortBy) query.set('sort_by', params.sortBy);
+    if (params?.sortDir) query.set('sort_dir', params.sortDir);
+    if (params?.shuffle || params?.sortBy === 'random') query.set('shuffle', 'true');
     if (params?.seed) query.set('seed', String(params.seed));
     if (params?.page) query.set('page', String(params.page));
     if (params?.pageSize) query.set('page_size', String(params.pageSize));

@@ -35,6 +35,7 @@ import type {
   ProviderMeta,
   RedditTimeframe,
 } from '../types/centerfold';
+import { isModifiedClick, personHref } from '../lib/router';
 import { DiscoverBoardModal } from './DiscoverBoardModal';
 
 interface DiscoverViewProps {
@@ -995,13 +996,17 @@ export function DiscoverView({
             </div>
           </div>
           <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => onOpenPerson(followBanner.personId)}
+            <a
+              href={personHref(followBanner.personId)}
+              onClick={(e) => {
+                if (isModifiedClick(e)) return;
+                e.preventDefault();
+                onOpenPerson(followBanner.personId);
+              }}
               className="whitespace-nowrap rounded-md bg-emerald-500/20 px-3 py-1 font-medium text-emerald-200 hover:bg-emerald-500/30"
             >
               Open Profile
-            </button>
+            </a>
             <button
               type="button"
               onClick={() => setFollowBanner(null)}
@@ -1182,14 +1187,18 @@ export function DiscoverView({
                   </button>
 
                   {card.is_followed && card.local_person_id ? (
-                    <button
-                      type="button"
-                      onClick={() => onOpenPerson(card.local_person_id!)}
+                    <a
+                      href={personHref(card.local_person_id)}
+                      onClick={(e) => {
+                        if (isModifiedClick(e)) return;
+                        e.preventDefault();
+                        onOpenPerson(card.local_person_id!);
+                      }}
                       className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/40 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-900/50"
                     >
                       <UserCheck className="h-3.5 w-3.5" />
                       Following
-                    </button>
+                    </a>
                   ) : (
                     <button
                       type="button"
@@ -1419,9 +1428,13 @@ export function DiscoverView({
                 <div className="flex items-center gap-2">
                   {(previewProfile?.is_followed || previewCard.is_followed) &&
                   (previewProfile?.local_person_id || previewCard.local_person_id) ? (
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <a
+                      href={personHref(
+                        (previewProfile?.local_person_id ?? previewCard.local_person_id)!,
+                      )}
+                      onClick={(e) => {
+                        if (isModifiedClick(e)) return;
+                        e.preventDefault();
                         const pid = previewProfile?.local_person_id ?? previewCard.local_person_id;
                         setPreviewCard(null);
                         setPreviewProfile(null);
@@ -1431,7 +1444,7 @@ export function DiscoverView({
                     >
                       <UserCheck className="h-4 w-4" />
                       Open Person Profile
-                    </button>
+                    </a>
                   ) : (
                     <button
                       type="button"

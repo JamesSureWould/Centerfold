@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Film, Heart, Play } from 'lucide-react';
+import { isModifiedClick, personHref } from '../lib/router';
 import type { MediaItem, StashScene } from '../types/centerfold';
 
 interface MasonryGridProps {
@@ -133,16 +134,18 @@ export function MasonryGrid({
               <div className="absolute inset-x-0 bottom-0 p-4">
                 <div className="flex items-center justify-between gap-2">
                   {item.person_id && item.person_name && onSelectPerson ? (
-                    <button
-                      type="button"
+                    <a
+                      href={personHref(item.person_id)}
                       onClick={(e) => {
                         e.stopPropagation();
+                        if (isModifiedClick(e)) return;
+                        e.preventDefault();
                         onSelectPerson(item.person_id!);
                       }}
                       className="truncate text-left text-sm font-medium text-white hover:underline"
                     >
                       {item.person_name}
-                    </button>
+                    </a>
                   ) : (
                     <span className="truncate text-sm font-medium text-white">
                       {item.person_name || item.artist_name || item.filename}

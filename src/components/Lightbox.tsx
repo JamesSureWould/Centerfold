@@ -14,6 +14,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
+import { isModifiedClick, personHref } from '../lib/router';
 import type { MediaItem, MediaReassignPayload, Person } from '../types/centerfold';
 
 interface LightboxProps {
@@ -380,16 +381,18 @@ export function Lightbox({
                 <div className="text-xs text-zinc-500">Subject &amp; Source</div>
                 <div className="flex items-baseline justify-between gap-2">
                   {item.person_id && item.person_name && onOpenPerson ? (
-                    <button
-                      type="button"
-                      onClick={() => {
+                    <a
+                      href={personHref(item.person_id)}
+                      onClick={(e) => {
+                        if (isModifiedClick(e)) return;
+                        e.preventDefault();
                         onClose();
                         onOpenPerson(item.person_id!);
                       }}
                       className="font-editorial text-xl font-semibold text-white hover:text-rose-400"
                     >
                       {item.person_name}
-                    </button>
+                    </a>
                   ) : (
                     <span className="font-editorial text-xl font-semibold text-white">
                       {item.person_name || item.artist_name || 'Unattributed'}

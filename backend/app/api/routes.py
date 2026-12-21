@@ -403,6 +403,9 @@ async def get_person_profile(
     source: str | None = Query(default=None, max_length=160),
     media_type: Literal["all", "photos", "clips", "videos"] = Query(default="all"),
     clip_max_duration_sec: int | None = Query(default=None, ge=5, le=3600),
+    sort_by: Literal["date_added", "original_date", "random"] = Query(default="date_added"),
+    sort_dir: Literal["desc", "asc"] = Query(default="desc"),
+    seed: int | None = Query(default=None, ge=1, le=2_147_483_647),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=48, ge=1, le=200),
 ) -> dict[str, Any]:
@@ -427,6 +430,10 @@ async def get_person_profile(
         source_name=source,
         media_type=media_type,
         clip_max_duration_sec=effective_clip_limit,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        shuffle=(sort_by == "random"),
+        seed=seed,
         page=page,
         page_size=page_size,
     )
@@ -573,12 +580,14 @@ async def list_media(
     favorites_only: bool = Query(default=False),
     tag: str | None = Query(default=None, max_length=64),
     q: str | None = Query(default=None, max_length=160),
+    sort_by: Literal["date_added", "original_date", "random"] = Query(default="date_added"),
+    sort_dir: Literal["desc", "asc"] = Query(default="desc"),
     shuffle: bool = Query(default=False),
     seed: int | None = Query(default=None, ge=1, le=2_147_483_647),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=48, ge=1, le=200),
 ) -> dict[str, Any]:
-    """Global paginated media feed with Unsorted/Artists views, Favorites, Tags, and seeded Shuffle."""
+    """Global paginated media feed with Unsorted/Artists views, Favorites, Tags, and Date/Original/Random sorting."""
     st = _state(request)
     media_repo: MediaRepository = st.media_repo
     effective_clip_limit = (
@@ -595,7 +604,9 @@ async def list_media(
         favorites_only=favorites_only,
         tag=tag,
         search=q,
-        shuffle=shuffle,
+        sort_by=sort_by,
+        sort_dir=sort_dir,
+        shuffle=shuffle or (sort_by == "random"),
         seed=seed,
         page=page,
         page_size=page_size,

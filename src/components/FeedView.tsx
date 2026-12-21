@@ -1,5 +1,18 @@
-import { ChevronLeft, ChevronRight, Search, Shuffle } from 'lucide-react';
-import type { MediaItem, MediaTypeFilter, TagCount } from '../types/centerfold';
+import {
+  ArrowDownWideNarrow,
+  ArrowUpNarrowWide,
+  ChevronLeft,
+  ChevronRight,
+  Search,
+  Shuffle,
+} from 'lucide-react';
+import type {
+  MediaItem,
+  MediaSortBy,
+  MediaTypeFilter,
+  SortDirection,
+  TagCount,
+} from '../types/centerfold';
 import { MasonryGrid } from './MasonryGrid';
 
 export type FeedScope = 'all' | 'favorites' | 'artists' | 'unsorted';
@@ -15,13 +28,16 @@ interface FeedViewProps {
   mediaType: MediaTypeFilter;
   selectedTag: string;
   searchQuery: string;
-  shuffled: boolean;
+  sortBy: MediaSortBy;
+  sortDir: SortDirection;
   tags: TagCount[];
   onScopeChange: (scope: FeedScope) => void;
   onMediaTypeChange: (mediaType: MediaTypeFilter) => void;
   onTagChange: (tag: string) => void;
   onSearchChange: (q: string) => void;
-  onToggleShuffle: () => void;
+  onSortByChange: (sortBy: MediaSortBy) => void;
+  onSortDirToggle: () => void;
+  onReshuffle: () => void;
   onPageChange: (page: number) => void;
   onOpenLightbox: (index: number) => void;
   onToggleFavorite: (item: MediaItem) => Promise<void>;
@@ -39,13 +55,16 @@ export function FeedView({
   mediaType,
   selectedTag,
   searchQuery,
-  shuffled,
+  sortBy,
+  sortDir,
   tags,
   onScopeChange,
   onMediaTypeChange,
   onTagChange,
   onSearchChange,
-  onToggleShuffle,
+  onSortByChange,
+  onSortDirToggle,
+  onReshuffle,
   onPageChange,
   onOpenLightbox,
   onToggleFavorite,
@@ -149,18 +168,43 @@ export function FeedView({
             />
           </div>
 
-          <button
-            type="button"
-            onClick={onToggleShuffle}
-            className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
-              shuffled
-                ? 'border-rose-600/60 bg-rose-600/15 text-rose-300 hover:bg-rose-600/25'
-                : 'border-zinc-800 bg-[#121215] text-zinc-300 hover:border-zinc-700 hover:text-white'
-            }`}
-          >
-            <Shuffle className="h-3.5 w-3.5" />
-            {shuffled ? 'Reshuffle' : 'Shuffle'}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <select
+              aria-label="Sort media"
+              value={sortBy}
+              onChange={(e) => onSortByChange(e.target.value as MediaSortBy)}
+              className="rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs text-zinc-200 focus:border-rose-600 focus:outline-none"
+            >
+              <option value="date_added">Sort: Date Added</option>
+              <option value="original_date">Sort: Original Date</option>
+              <option value="random">Sort: Random</option>
+            </select>
+
+            {sortBy === 'random' ? (
+              <button
+                type="button"
+                onClick={onReshuffle}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-600/60 bg-rose-600/15 px-3 py-2 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-600/25"
+              >
+                <Shuffle className="h-3.5 w-3.5" />
+                Reshuffle
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onSortDirToggle}
+                title={sortDir === 'desc' ? 'Showing newest first' : 'Showing oldest first'}
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white"
+              >
+                {sortDir === 'desc' ? (
+                  <ArrowDownWideNarrow className="h-3.5 w-3.5 text-zinc-400" />
+                ) : (
+                  <ArrowUpNarrowWide className="h-3.5 w-3.5 text-zinc-400" />
+                )}
+                {sortDir === 'desc' ? 'Newest' : 'Oldest'}
+              </button>
+            )}
+          </div>
         </div>
       </section>
 

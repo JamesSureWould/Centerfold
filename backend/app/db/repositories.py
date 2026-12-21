@@ -678,10 +678,12 @@ class MediaRepository:
         preview_rel_path: str | None,
         classification_stage: str = "scan",
         classification_confidence: float = 1.0,
+        captured_date: str | None = None,
         source_url: str | None = None,
         metadata_json: str | None = None,
     ) -> tuple[int, str]:
         meta_payload = metadata_json if metadata_json is not None else "{}"
+        clean_captured = captured_date.strip() if isinstance(captured_date, str) and captured_date.strip() else None
         with self.db.transaction() as conn:
             by_path = conn.execute(
                 "SELECT id, sha256 FROM media_items WHERE relative_path = ?",
@@ -695,6 +697,7 @@ class MediaRepository:
                     SET library_section = ?, person_id = ?, artist_name = ?, source_id = ?,
                         media_type = ?, filename = ?, sha256 = ?, file_size = ?, file_mtime = ?,
                         mime_type = ?, width = ?, height = ?, duration_sec = ?, fps = ?,
+                        captured_date = COALESCE(?, captured_date),
                         thumb_rel_path = ?, preview_rel_path = ?, classification_stage = ?,
                         classification_confidence = ?,
                         source_url = COALESCE(?, source_url),
@@ -705,6 +708,7 @@ class MediaRepository:
                         library_section, person_id, artist_name, source_id,
                         media_type, filename, sha256, file_size, file_mtime,
                         mime_type, width, height, duration_sec, fps,
+                        clean_captured,
                         thumb_rel_path, preview_rel_path, classification_stage,
                         classification_confidence,
                         source_url,
@@ -726,7 +730,9 @@ class MediaRepository:
                     SET library_section = ?, person_id = ?, artist_name = ?, source_id = ?,
                         media_type = ?, relative_path = ?, filename = ?, file_size = ?,
                         file_mtime = ?, mime_type = ?, width = ?, height = ?,
-                        duration_sec = ?, fps = ?, thumb_rel_path = ?, preview_rel_path = ?,
+                        duration_sec = ?, fps = ?,
+                        captured_date = COALESCE(?, captured_date),
+                        thumb_rel_path = ?, preview_rel_path = ?,
                         source_url = COALESCE(?, source_url)
                     WHERE id = ?
                     """,
@@ -734,7 +740,9 @@ class MediaRepository:
                         library_section, person_id, artist_name, source_id,
                         media_type, relative_path, filename, file_size,
                         file_mtime, mime_type, width, height,
-                        duration_sec, fps, thumb_rel_path, preview_rel_path,
+                        duration_sec, fps,
+                        clean_captured,
+                        thumb_rel_path, preview_rel_path,
                         source_url,
                         media_id,
                     ),
@@ -746,16 +754,16 @@ class MediaRepository:
                 INSERT INTO media_items (
                     library_section, person_id, artist_name, source_id, media_type,
                     relative_path, filename, sha256, file_size, file_mtime, mime_type,
-                    width, height, duration_sec, fps, source_url, metadata_json,
+                    width, height, duration_sec, fps, captured_date, source_url, metadata_json,
                     thumb_rel_path, preview_rel_path, classification_stage,
                     classification_confidence
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     library_section, person_id, artist_name, source_id, media_type,
                     relative_path, filename, sha256, file_size, file_mtime, mime_type,
-                    width, height, duration_sec, fps, source_url, meta_payload,
+                    width, height, duration_sec, fps, clean_captured, source_url, meta_payload,
                     thumb_rel_path, preview_rel_path, classification_stage,
                     classification_confidence,
                 ),
@@ -783,6 +791,8 @@ class MediaRepository:
         favorites_only: bool = False,
         tag: str | None = None,
         search: str | None = None,
+        sort_by: str = "date_added",
+        sort_dir: str = "desc",
         shuffle: bool = False,
         seed: int | None = None,
         page: int = 1,
@@ -855,7 +865,10 @@ class MediaRepository:
             params.extend([term, term, term, term])
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        active_seed = (seed if seed is not None else random.randint(1, 2_000_000_000)) if shuffle else None
+        normalized_sort = (sort_by or "date_added").strip().lower()
+        use_random = bool(shuffle) or normalized_sort == "random"
+        dir_sql = "ASC" if (sort_dir or "desc").strip().lower() == "asc" else "DESC"
+        active_seed = (seed if seed is not None else random.randint(1, 2_000_000_000)) if use_random else None
 
         with self.db.transaction() as conn:
             total_row = conn.execute(
@@ -870,11 +883,19 @@ class MediaRepository:
             ).fetchone()
             total = int(total_row["cnt"] or 0)
 
-            if shuffle and active_seed is not None:
+            if use_random and active_seed is not None:
                 order_sql = "ORDER BY (((m.id * 1103515245) + ?) & 2147483647) ASC"
                 query_params = [*params, active_seed, safe_page_size, offset]
+            elif normalized_sort == "original_date":
+                order_sql = (
+                    "ORDER BY COALESCE("
+                    "NULLIF(m.captured_date, ''), "
+                    "CASE WHEN m.file_mtime > 0 THEN strftime('%Y-%m-%dT%H:%M:%fZ', m.file_mtime, 'unixepoch') ELSE NULL END, "
+                    f"m.created_at) {dir_sql}, m.id {dir_sql}"
+                )
+                query_params = [*params, safe_page_size, offset]
             else:
-                order_sql = "ORDER BY m.created_at DESC, m.id DESC"
+                order_sql = f"ORDER BY m.created_at {dir_sql}, m.id {dir_sql}"
                 query_params = [*params, safe_page_size, offset]
 
             rows = conn.execute(
@@ -1198,6 +1219,8 @@ class MediaRepository:
             "height": row["height"],
             "duration_sec": row["duration_sec"],
             "fps": row["fps"],
+            "captured_date": row["captured_date"],
+            "file_mtime": float(row["file_mtime"] or 0),
             "source_url": row["source_url"],
             "tags": tags,
             "thumb_url": f"/api/v1/cache/{thumb_rel}" if thumb_rel else None,
@@ -1255,7 +1278,7 @@ class JobRepository:
                         next_retry_at = NULL,
                         error_message = NULL,
                         started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                    WHERE id = ?
+                    WHERE id = ? AND status != 'cancelled'
                     """,
                     (total, job_id),
                 )
@@ -1267,7 +1290,7 @@ class JobRepository:
                         progress_total = ?,
                         next_retry_at = NULL,
                         started_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                    WHERE id = ?
+                    WHERE id = ? AND status != 'cancelled'
                     """,
                     (total, job_id),
                 )
@@ -1307,7 +1330,7 @@ class JobRepository:
                     error_message = ?,
                     next_retry_at = ?,
                     finished_at = NULL
-                WHERE id = ?
+                WHERE id = ? AND status != 'cancelled'
                 """,
                 (error_message[:2000], retry_at, job_id),
             )
@@ -1347,12 +1370,13 @@ class JobRepository:
             return self._serialize_job(conn, updated, include_logs=True)
 
     def cancel_job(self, job_id: str) -> dict[str, Any]:
-        """Cancel a queued job before execution starts."""
+        """Cancel a queued or currently running job."""
         with self.db.transaction() as conn:
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             if row is None:
                 raise EntityNotFoundError(f"Job '{job_id}' not found.")
-            if row["status"] == "queued":
+            prev_status = str(row["status"])
+            if prev_status in ("queued", "running"):
                 conn.execute(
                     """
                     UPDATE jobs
@@ -1363,9 +1387,14 @@ class JobRepository:
                     """,
                     (job_id,),
                 )
+                msg = (
+                    "Job cancelled while running."
+                    if prev_status == "running"
+                    else "Job cancelled while queued."
+                )
                 conn.execute(
                     "INSERT INTO job_logs (job_id, level, message) VALUES (?, 'WARNING', ?)",
-                    (job_id, "Job cancelled while queued."),
+                    (job_id, msg),
                 )
             updated = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             assert updated is not None
@@ -1381,7 +1410,7 @@ class JobRepository:
                     next_retry_at = NULL,
                     error_message = NULL,
                     finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                WHERE id = ?
+                WHERE id = ? AND status != 'cancelled'
                 """,
                 (json.dumps(result), job_id),
             )
@@ -1395,7 +1424,7 @@ class JobRepository:
                     error_message = ?,
                     next_retry_at = NULL,
                     finished_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                WHERE id = ?
+                WHERE id = ? AND status != 'cancelled'
                 """,
                 (error_message[:2000], job_id),
             )

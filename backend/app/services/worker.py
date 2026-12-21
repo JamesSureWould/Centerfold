@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
+import threading
 import time
 from typing import Any
 
 from app.db.repositories import JobRepository
 from app.services.downloader import (
+    DownloadCancelledError,
     DownloadExecutionError,
     DownloadRunner,
     ToolChoice,
@@ -57,6 +60,7 @@ class BackgroundWorker:
         self._stop_event = asyncio.Event()
         self._task: asyncio.Task[None] | None = None
         self._domain_last_run: dict[str, float] = {}
+        self._active_cancellations: dict[str, threading.Event] = {}
 
     async def start(self) -> None:
         recovered = self.jobs_repo.recover_stale_running_jobs()
@@ -68,6 +72,8 @@ class BackgroundWorker:
 
     async def stop(self) -> None:
         self._stop_event.set()
+        for cancel_event in list(self._active_cancellations.values()):
+            cancel_event.set()
         self._wake_event.set()
         if self._task is not None:
             self._task.cancel()
@@ -206,6 +212,9 @@ class BackgroundWorker:
         return job
 
     async def cancel_job(self, job_id: str) -> dict[str, Any]:
+        cancel_event = self._active_cancellations.get(job_id)
+        if cancel_event is not None:
+            cancel_event.set()
         return self.jobs_repo.cancel_job(job_id)
 
     async def _loop(self) -> None:
@@ -221,9 +230,14 @@ class BackgroundWorker:
             except asyncio.TimeoutError:
                 pass
 
-    async def _apply_domain_rate_limit(self, job_id: str, domain: str | None) -> None:
+    async def _apply_domain_rate_limit(
+        self,
+        job_id: str,
+        domain: str | None,
+        cancel_event: threading.Event | None = None,
+    ) -> bool:
         if not domain or self.rate_limit_sec <= 0:
-            return
+            return not (cancel_event is not None and cancel_event.is_set())
         last_run = self._domain_last_run.get(domain)
         if last_run is not None:
             elapsed = time.monotonic() - last_run
@@ -234,8 +248,15 @@ class BackgroundWorker:
                     f"Rate limit active for '{domain}': waiting {wait_sec:.1f}s before launch.",
                     level="INFO",
                 )
-                await asyncio.sleep(wait_sec)
+                deadline = time.monotonic() + wait_sec
+                while time.monotonic() < deadline:
+                    if cancel_event is not None and cancel_event.is_set():
+                        return False
+                    await asyncio.sleep(min(0.2, max(0.01, deadline - time.monotonic())))
+        if cancel_event is not None and cancel_event.is_set():
+            return False
         self._domain_last_run[domain] = time.monotonic()
+        return True
 
     async def _execute_job(self, job_id: str) -> None:
         job = self.jobs_repo.get_job(job_id, include_logs=False)
@@ -301,19 +322,38 @@ class BackgroundWorker:
             effective_preferred = profile.preferred_tool
         resolved_tool = detect_tool(url, preferred=effective_preferred)
 
-        await self._apply_domain_rate_limit(job_id, domain)
-        self.jobs_repo.mark_running(job_id, total=0, increment_attempt=True)
+        cancel_event = threading.Event()
+        self._active_cancellations[job_id] = cancel_event
 
-        updated_job = self.jobs_repo.get_job(job_id, include_logs=False)
-        attempt = int(updated_job.get("attempt_count", 1))
-        max_attempts = int(updated_job.get("max_attempts", self.default_max_attempts))
+        def _cleanup_inbox() -> None:
+            try:
+                staging_dir = self.downloader.storage.resolve_inbox_job_dir(job_id)  # type: ignore[union-attr]
+                if staging_dir.exists():
+                    shutil.rmtree(staging_dir, ignore_errors=True)
+            except Exception:
+                pass
 
         def _log(msg: str, level: str = "INFO") -> None:
             self.jobs_repo.append_log(job_id, msg, level=level)
 
-        _log(f"Attempt {attempt}/{max_attempts} using {resolved_tool} for {url}")
-
         try:
+            proceed = await self._apply_domain_rate_limit(job_id, domain, cancel_event=cancel_event)
+            current_state = self.jobs_repo.get_job(job_id, include_logs=False)
+            if not proceed or cancel_event.is_set() or current_state["status"] == "cancelled":
+                _cleanup_inbox()
+                return
+
+            self.jobs_repo.mark_running(job_id, total=0, increment_attempt=True)
+
+            updated_job = self.jobs_repo.get_job(job_id, include_logs=False)
+            if updated_job["status"] == "cancelled" or cancel_event.is_set():
+                _cleanup_inbox()
+                return
+            attempt = int(updated_job.get("attempt_count", 1))
+            max_attempts = int(updated_job.get("max_attempts", self.default_max_attempts))
+
+            _log(f"Attempt {attempt}/{max_attempts} using {resolved_tool} for {url}")
+
             outcome = await asyncio.to_thread(
                 self.downloader.run,
                 job_id=job_id,
@@ -322,8 +362,16 @@ class BackgroundWorker:
                 profile=profile,
                 max_items_override=max_items_override,
                 unlimited=unlimited,
+                cancel_event=cancel_event,
                 log_callback=_log,
             )
+
+            post_dl_state = self.jobs_repo.get_job(job_id, include_logs=False)
+            if cancel_event.is_set() or post_dl_state["status"] == "cancelled":
+                _log("Skipping staging because job was cancelled.", "WARNING")
+                _cleanup_inbox()
+                return
+
             staging_result = await self.staging.process_job_inbox(
                 job_id=job_id,
                 submitted_url=url,
@@ -339,10 +387,20 @@ class BackgroundWorker:
                 "profile_slug": outcome.profile_slug,
                 "max_items_applied": outcome.max_items_applied,
                 "reached_item_limit": outcome.reached_item_limit,
+                "skipped_archived": outcome.skipped_archived,
                 **staging_result,
             }
             self.jobs_repo.mark_completed(job_id, result_summary)
+        except DownloadCancelledError:
+            _log("Download job cancelled and partial staging cleaned up.", "WARNING")
+            _cleanup_inbox()
+            self.jobs_repo.cancel_job(job_id)
         except DownloadExecutionError as exc:
+            post_err_state = self.jobs_repo.get_job(job_id, include_logs=False)
+            if cancel_event.is_set() or post_err_state["status"] == "cancelled":
+                _log("Download stopped after cancellation request.", "WARNING")
+                _cleanup_inbox()
+                return
             _log(str(exc), "ERROR")
             if exc.retryable and attempt < max_attempts:
                 delay = self.retry_backoff_sec * (2 ** (attempt - 1))
@@ -353,3 +411,5 @@ class BackgroundWorker:
                 self.jobs_repo.schedule_retry(job_id, error_message=str(exc), delay_seconds=delay)
             else:
                 self.jobs_repo.mark_failed(job_id, str(exc))
+        finally:
+            self._active_cancellations.pop(job_id, None)
