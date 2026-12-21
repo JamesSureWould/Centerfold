@@ -38,6 +38,8 @@ from app.api.schemas import (
     IntegrationTestOut,
     IntegrationTestRequest,
     JobOut,
+    LibraryPreferencesOut,
+    LibraryPreferencesUpdate,
     MediaDeleteOut,
     MediaItemOut,
     MediaReassignRequest,
@@ -96,6 +98,7 @@ from app.services.discovery import DiscoveryService
 from app.services.download_profiles import DownloadProfilesStore
 from app.services.downloader import InvalidDownloadUrlError, validate_download_url
 from app.services.person_sources import sync_person_download_sources
+from app.services.preferences import PreferencesStore
 from app.services.scheduler import DownloadScheduler
 from app.services.tags_sync import TagsSyncService
 from app.services.worker import BackgroundWorker
@@ -247,6 +250,7 @@ async def enqueue_downloads(
             source_override=payload.source_override,
             tool=payload.tool,
             max_attempts=payload.max_attempts,
+            max_items=payload.max_items,
             sync=payload.sync,
         )
     except (InvalidDownloadUrlError, ValueError) as exc:
@@ -302,6 +306,27 @@ async def cancel_job(job_id: str, request: Request) -> dict[str, Any]:
 
 
 # ---------------------------------------------------------------------------
+# Library Preferences (Clip Max Duration, etc.)
+# ---------------------------------------------------------------------------
+
+@router.get("/config/preferences", response_model=LibraryPreferencesOut)
+async def get_preferences(request: Request) -> dict[str, Any]:
+    """Return user library preferences such as the clip vs. video duration threshold."""
+    store: PreferencesStore = _state(request).preferences_store
+    return store.get()
+
+
+@router.put("/config/preferences", response_model=LibraryPreferencesOut)
+async def update_preferences(
+    payload: LibraryPreferencesUpdate,
+    request: Request,
+) -> dict[str, Any]:
+    """Update and persist user library preferences."""
+    store: PreferencesStore = _state(request).preferences_store
+    return store.update(clip_max_duration_sec=payload.clip_max_duration_sec)
+
+
+# ---------------------------------------------------------------------------
 # Paginated People Directory & Person Profile
 # ---------------------------------------------------------------------------
 
@@ -317,7 +342,9 @@ async def list_people(
     page_size: int = Query(default=24, ge=1, le=200),
 ) -> dict[str, Any]:
     """Paginated People directory with search (name OR alias), Followed filter, and sorting."""
-    people_repo: PeopleRepository = _state(request).people_repo
+    st = _state(request)
+    people_repo: PeopleRepository = st.people_repo
+    clip_limit = st.preferences_store.get_clip_max_duration_sec()
     return people_repo.list_people_paginated(
         search=q,
         followed_only=followed_only,
@@ -326,6 +353,7 @@ async def list_people(
         sort_dir=sort_dir,
         page=page,
         page_size=page_size,
+        clip_max_duration_sec=clip_limit,
     )
 
 
@@ -359,9 +387,11 @@ async def create_person(payload: PersonCreate, request: Request) -> dict[str, An
 
 @router.get("/people/{person_id}", response_model=PersonOut)
 async def get_person(person_id: int, request: Request) -> dict[str, Any]:
-    people_repo: PeopleRepository = _state(request).people_repo
+    st = _state(request)
+    people_repo: PeopleRepository = st.people_repo
+    clip_limit = st.preferences_store.get_clip_max_duration_sec()
     try:
-        return people_repo.get_person(person_id)
+        return people_repo.get_person(person_id, clip_max_duration_sec=clip_limit)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
 
@@ -371,7 +401,8 @@ async def get_person_profile(
     person_id: int,
     request: Request,
     source: str | None = Query(default=None, max_length=160),
-    media_type: Literal["all", "photos", "clips"] = Query(default="all"),
+    media_type: Literal["all", "photos", "clips", "videos"] = Query(default="all"),
+    clip_max_duration_sec: int | None = Query(default=None, ge=5, le=3600),
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=48, ge=1, le=200),
 ) -> dict[str, Any]:
@@ -379,9 +410,14 @@ async def get_person_profile(
     st = _state(request)
     people_repo: PeopleRepository = st.people_repo
     media_repo: MediaRepository = st.media_repo
+    effective_clip_limit = (
+        clip_max_duration_sec
+        if clip_max_duration_sec is not None
+        else st.preferences_store.get_clip_max_duration_sec()
+    )
 
     try:
-        person = people_repo.get_person(person_id)
+        person = people_repo.get_person(person_id, clip_max_duration_sec=effective_clip_limit)
         sources = people_repo.get_person_sources(person_id)
     except EntityNotFoundError as exc:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
@@ -390,6 +426,7 @@ async def get_person_profile(
         person_id=person_id,
         source_name=source,
         media_type=media_type,
+        clip_max_duration_sec=effective_clip_limit,
         page=page,
         page_size=page_size,
     )
@@ -531,7 +568,8 @@ async def list_media(
     person_id: int | None = Query(default=None),
     library_section: Literal["people", "artists", "unsorted"] | None = Query(default=None),
     source: str | None = Query(default=None, max_length=160),
-    media_type: Literal["all", "photos", "clips", "image", "video", "gif"] = Query(default="all"),
+    media_type: Literal["all", "photos", "clips", "videos", "image", "video", "gif"] = Query(default="all"),
+    clip_max_duration_sec: int | None = Query(default=None, ge=5, le=3600),
     favorites_only: bool = Query(default=False),
     tag: str | None = Query(default=None, max_length=64),
     q: str | None = Query(default=None, max_length=160),
@@ -541,12 +579,19 @@ async def list_media(
     page_size: int = Query(default=48, ge=1, le=200),
 ) -> dict[str, Any]:
     """Global paginated media feed with Unsorted/Artists views, Favorites, Tags, and seeded Shuffle."""
-    media_repo: MediaRepository = _state(request).media_repo
+    st = _state(request)
+    media_repo: MediaRepository = st.media_repo
+    effective_clip_limit = (
+        clip_max_duration_sec
+        if clip_max_duration_sec is not None
+        else st.preferences_store.get_clip_max_duration_sec()
+    )
     return media_repo.list_media_paginated(
         person_id=person_id,
         library_section=library_section,
         source_name=source,
         media_type=media_type,
+        clip_max_duration_sec=effective_clip_limit,
         favorites_only=favorites_only,
         tag=tag,
         search=q,

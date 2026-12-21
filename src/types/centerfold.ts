@@ -1,5 +1,5 @@
 export type MediaKind = 'image' | 'video' | 'gif';
-export type MediaTypeFilter = 'all' | 'photos' | 'clips';
+export type MediaTypeFilter = 'all' | 'photos' | 'clips' | 'videos';
 export type LibrarySection = 'people' | 'artists' | 'unsorted';
 export type PeopleSortField = 'name' | 'media_count' | 'updated_at';
 export type SortDirection = 'asc' | 'desc';
@@ -26,6 +26,12 @@ export interface MediaCounts {
   total: number;
   photos: number;
   clips: number;
+  videos?: number;
+}
+
+export interface LibraryPreferences {
+  clip_max_duration_sec: number;
+  updated_at?: string | null;
 }
 
 export interface Person {
@@ -138,6 +144,7 @@ export interface JobRecord {
   progress_total: number;
   attempt_count?: number;
   max_attempts?: number;
+  max_items?: number | null;
   next_retry_at?: string | null;
   target_domain?: string | null;
   error_message: string | null;
@@ -154,6 +161,7 @@ export interface DownloadBatchPayload {
   source_override?: string | null;
   tool?: DownloadTool;
   max_attempts?: number;
+  max_items?: number | null;
   sync?: boolean;
 }
 

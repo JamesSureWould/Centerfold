@@ -11,25 +11,34 @@ interface AddDownloadModalProps {
   onSubmit: (payload: DownloadBatchPayload) => Promise<void>;
 }
 
+const GALLERY_HOSTS = ['redgifs.com'];
+
 const VIDEO_HOSTS = [
   'youtube.com',
   'youtu.be',
   'vimeo.com',
   'tiktok.com',
-  'redgifs.com',
   'v.redd.it',
   'twitch.tv',
+  'clips.twitch.tv',
   'dailymotion.com',
   'streamable.com',
   'rumble.com',
 ];
+
+function hostMatches(host: string, domains: string[]): boolean {
+  return domains.some((d) => host === d || host.endsWith(`.${d}`));
+}
 
 function predictTool(url: string, preferred: DownloadTool): 'gallery-dl' | 'yt-dlp' {
   if (preferred !== 'auto') return preferred;
   try {
     const parsed = new URL(url);
     const host = parsed.hostname.toLowerCase();
-    if (VIDEO_HOSTS.some((d) => host === d || host.endsWith(`.${d}`))) {
+    if (hostMatches(host, GALLERY_HOSTS)) {
+      return 'gallery-dl';
+    }
+    if (hostMatches(host, VIDEO_HOSTS)) {
       return 'yt-dlp';
     }
     if (/\/(?:reel|reels|shorts|video|watch)\b|\.(?:mp4|webm|m3u8|mov)$/i.test(parsed.pathname)) {
@@ -54,6 +63,7 @@ export function AddDownloadModal({
   const [newPersonName, setNewPersonName] = useState('');
   const [sourceOverride, setSourceOverride] = useState('');
   const [tool, setTool] = useState<DownloadTool>('auto');
+  const [maxItemsInput, setMaxItemsInput] = useState<string>('50');
   const [maxAttempts, setMaxAttempts] = useState<number>(3);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -67,15 +77,36 @@ export function AddDownloadModal({
     return unique.map((raw) => {
       try {
         const parsed = new URL(raw);
-        const valid = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        const schemeOk = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+        if (!schemeOk) {
+          return {
+            raw,
+            valid: false,
+            host: '',
+            tool: null,
+            reason: 'must start with http:// or https://',
+          };
+        }
+        const host = parsed.hostname.toLowerCase();
+        const isBareHomepage = !parsed.pathname.replace(/^\/+|\/+$/g, '') && !parsed.search;
+        if (isBareHomepage) {
+          return {
+            raw,
+            valid: false,
+            host,
+            tool: null,
+            reason: 'bare homepage URL — paste a specific profile, search, gallery, or post URL',
+          };
+        }
         return {
           raw,
-          valid,
-          host: parsed.hostname.toLowerCase(),
-          tool: valid ? predictTool(raw, tool) : null,
+          valid: true,
+          host,
+          tool: predictTool(raw, tool),
+          reason: null,
         };
       } catch {
-        return { raw, valid: false, host: '', tool: null };
+        return { raw, valid: false, host: '', tool: null, reason: 'invalid URL' };
       }
     });
   }, [urlsText, tool]);
@@ -90,16 +121,33 @@ export function AddDownloadModal({
     setError(null);
 
     if (validUrls.length === 0) {
-      setError('Paste at least one valid http:// or https:// URL.');
+      if (invalidUrls.length > 0 && invalidUrls[0].reason) {
+        setError(`Invalid URL: ${invalidUrls[0].reason}.`);
+      } else {
+        setError('Paste at least one valid http:// or https:// URL.');
+      }
       return;
     }
     if (invalidUrls.length > 0) {
-      setError(`Remove or fix ${invalidUrls.length} invalid URL line(s) before queueing.`);
+      setError(
+        `Fix or remove ${invalidUrls.length} invalid URL line(s) (${invalidUrls[0].reason ?? 'invalid URL'}).`,
+      );
       return;
     }
     if (personChoice === '__new__' && !newPersonName.trim()) {
       setError('Enter a name for the new subject or switch to Auto-infer.');
       return;
+    }
+
+    const trimmedMax = maxItemsInput.trim();
+    let parsedMaxItems = 0;
+    if (trimmedMax !== '') {
+      const numeric = Number.parseInt(trimmedMax, 10);
+      if (!Number.isFinite(numeric) || numeric < 0 || numeric > 10000) {
+        setError('Max items must be between 0 (unlimited) and 10000.');
+        return;
+      }
+      parsedMaxItems = numeric;
     }
 
     setSubmitting(true);
@@ -112,6 +160,7 @@ export function AddDownloadModal({
         source_override: sourceOverride.trim() || null,
         tool,
         max_attempts: maxAttempts,
+        max_items: parsedMaxItems,
       };
       await onSubmit(payload);
       setUrlsText('');
@@ -119,6 +168,7 @@ export function AddDownloadModal({
       setNewPersonName('');
       setSourceOverride('');
       setTool('auto');
+      setMaxItemsInput('50');
       setMaxAttempts(3);
       onClose();
     } catch (err) {
@@ -159,10 +209,10 @@ export function AddDownloadModal({
           {/* URLs input */}
           <div>
             <div className="flex items-center justify-between">
-              <label htmlFor="download-urls-textarea" className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+              <label htmlFor="download-urls-textarea" className="text-xs font-medium text-zinc-400">
                 Source URLs (one per line)
               </label>
-              <span className="font-mono text-xs text-zinc-500">
+              <span className="font-mono text-xs tabular-nums text-zinc-500">
                 {validUrls.length} valid{invalidUrls.length > 0 ? ` · ${invalidUrls.length} invalid` : ''}
               </span>
             </div>
@@ -172,7 +222,7 @@ export function AddDownloadModal({
               value={urlsText}
               onChange={(e) => setUrlsText(e.target.value)}
               placeholder={
-                'https://www.instagram.com/p/...\nhttps://x.com/handle/status/...\nhttps://www.reddit.com/r/OldSchoolCool/comments/...\nhttps://www.youtube.com/watch?v=...'
+                'https://www.instagram.com/p/...\nhttps://www.redgifs.com/users/...\nhttps://www.reddit.com/r/OldSchoolCool/comments/...\nhttps://www.youtube.com/watch?v=...'
               }
               className="mt-2 w-full rounded-lg border border-zinc-800 bg-[#09090B] px-3.5 py-3 font-mono text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
             />
@@ -181,7 +231,7 @@ export function AddDownloadModal({
           {/* Live tool routing preview */}
           {parsedUrls.length > 0 && (
             <div className="rounded-lg border border-zinc-800/80 bg-[#09090B] px-3.5 py-2.5">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-zinc-500">
+              <div className="text-[11px] font-medium text-zinc-500">
                 Predicted Tool Routing
               </div>
               <div className="mt-2 max-h-28 space-y-1.5 overflow-y-auto">
@@ -190,8 +240,12 @@ export function AddDownloadModal({
                     <span className={`truncate font-mono ${entry.valid ? 'text-zinc-300' : 'text-rose-400'}`}>
                       {entry.raw}
                     </span>
-                    <span className="shrink-0 font-mono text-[11px] text-zinc-500">
-                      {entry.valid ? entry.tool : 'invalid URL'}
+                    <span
+                      className={`shrink-0 font-mono text-[11px] ${
+                        entry.valid ? 'text-zinc-500' : 'text-rose-400'
+                      }`}
+                    >
+                      {entry.valid ? entry.tool : entry.reason}
                     </span>
                   </div>
                 ))}
@@ -202,7 +256,7 @@ export function AddDownloadModal({
           {/* Person assignment + Source override */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
-              <label htmlFor="download-person-select" className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+              <label htmlFor="download-person-select" className="text-xs font-medium text-zinc-400">
                 Assign to Subject (Optional)
               </label>
               <select
@@ -232,7 +286,7 @@ export function AddDownloadModal({
             </div>
 
             <div>
-              <label htmlFor="download-source-override" className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+              <label htmlFor="download-source-override" className="text-xs font-medium text-zinc-400">
                 Source Override (Optional)
               </label>
               <input
@@ -253,10 +307,10 @@ export function AddDownloadModal({
             </div>
           </div>
 
-          {/* Tool override & retries */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+          {/* Tool override, Max items & retries */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
             <div>
-              <label htmlFor="download-tool-select" className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+              <label htmlFor="download-tool-select" className="text-xs font-medium text-zinc-400">
                 Downloader Tool
               </label>
               <select
@@ -266,13 +320,33 @@ export function AddDownloadModal({
                 className="mt-2 w-full rounded-lg border border-zinc-800 bg-[#09090B] px-3 py-2.5 font-mono text-xs text-zinc-100 focus:border-zinc-600 focus:outline-none"
               >
                 <option value="auto">Auto-detect (gallery-dl / yt-dlp)</option>
-                <option value="gallery-dl">Force gallery-dl (--write-metadata)</option>
-                <option value="yt-dlp">Force yt-dlp (--write-info-json)</option>
+                <option value="gallery-dl">Force gallery-dl</option>
+                <option value="yt-dlp">Force yt-dlp</option>
               </select>
             </div>
 
             <div>
-              <label htmlFor="download-retries-select" className="text-xs font-medium uppercase tracking-wider text-zinc-400">
+              <label htmlFor="download-max-items-input" className="text-xs font-medium text-zinc-400">
+                Max Items
+              </label>
+              <input
+                id="download-max-items-input"
+                type="number"
+                min={0}
+                max={10000}
+                step={1}
+                value={maxItemsInput}
+                onChange={(e) => setMaxItemsInput(e.target.value)}
+                placeholder="Unlimited"
+                className="mt-2 w-full rounded-lg border border-zinc-800 bg-[#09090B] px-3 py-2.5 font-mono text-xs tabular-nums text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
+              />
+              <p className="mt-1 text-[11px] text-zinc-500">
+                Leave blank or 0 for unlimited.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="download-retries-select" className="text-xs font-medium text-zinc-400">
                 Max Retry Attempts
               </label>
               <select
@@ -283,7 +357,7 @@ export function AddDownloadModal({
               >
                 {[1, 2, 3, 4, 5].map((n) => (
                   <option key={n} value={n}>
-                    {n} {n === 1 ? 'attempt (no retry)' : 'attempts with backoff'}
+                    {n} {n === 1 ? 'attempt (no retry)' : 'attempts'}
                   </option>
                 ))}
               </select>
@@ -315,7 +389,7 @@ export function AddDownloadModal({
             </button>
             <button
               type="submit"
-              disabled={submitting || validUrls.length === 0}
+              disabled={submitting || validUrls.length === 0 || invalidUrls.length > 0}
               className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-rose-500 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? (

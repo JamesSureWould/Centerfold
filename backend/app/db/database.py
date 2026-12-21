@@ -42,6 +42,30 @@ class Database:
         finally:
             conn.close()
 
+    @staticmethod
+    def _table_columns(conn: sqlite3.Connection, table_name: str) -> set[str]:
+        rows = conn.execute(f"PRAGMA table_info({table_name})").fetchall()
+        return {str(r["name"]) for r in rows}
+
+    def _ensure_compat_columns(
+        self, conn: sqlite3.Connection, existing_versions: set[str], applied_now: list[str]
+    ) -> None:
+        """
+        Idempotent column migrations that upgrade existing /config SQLite databases safely
+        without wiping data or failing if a column was already added.
+        """
+        jobs_cols = self._table_columns(conn, "jobs")
+        if jobs_cols and "max_items" not in jobs_cols:
+            conn.execute("ALTER TABLE jobs ADD COLUMN max_items INTEGER")
+
+        if "005_job_max_items" not in existing_versions:
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+                ("005_job_max_items",),
+            )
+            existing_versions.add("005_job_max_items")
+            applied_now.append("005_job_max_items")
+
     def run_migrations(self, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
         """Apply any pending numbered *.sql migrations atomically and return applied versions."""
         applied_now: list[str] = []
@@ -71,7 +95,11 @@ class Database:
                     "INSERT INTO schema_migrations (version) VALUES (?)",
                     (version,),
                 )
+                existing.add(version)
                 applied_now.append(version)
+
+            # Safe, idempotent column upgrades for existing /config databases
+            self._ensure_compat_columns(conn, existing, applied_now)
 
         return applied_now
 

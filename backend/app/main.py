@@ -39,6 +39,7 @@ from app.services.discovery import DiscoveryService
 from app.services.download_profiles import DownloadProfilesStore
 from app.services.downloader import DownloadRunner
 from app.services.media_processor import MediaProcessor
+from app.services.preferences import PreferencesStore
 from app.services.scanner import LibraryScanner
 from app.services.scheduler import DownloadScheduler
 from app.services.staging import StagingPipeline
@@ -98,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         schedules_repo = ScheduleRepository(db)
         tags_repo = TagRepository(db)
         download_profiles = DownloadProfilesStore(cfg.download_profiles_path)
+        preferences_store = PreferencesStore(cfg.preferences_path)
 
         processor = MediaProcessor(
             storage,
@@ -169,6 +171,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         application.state.schedules_repo = schedules_repo
         application.state.tags_repo = tags_repo
         application.state.download_profiles = download_profiles
+        application.state.preferences_store = preferences_store
         application.state.processor = processor
         application.state.scanner = scanner
         application.state.downloader = downloader

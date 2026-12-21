@@ -113,6 +113,7 @@ class _FakeDownloadRunner(DownloadRunner):
         tool: str,
         profile=None,
         max_items_override=None,
+        unlimited: bool = False,
         log_callback=None,
     ) -> DownloadRunOutcome:  # type: ignore[override]
         self.calls += 1
@@ -183,31 +184,62 @@ class Phase3DownloadAndStagingTest(unittest.TestCase):
         self.assertEqual(detect_tool("https://x.com/user/status/123456"), "gallery-dl")
         self.assertEqual(detect_tool("https://www.reddit.com/r/celebs/comments/abc/test/"), "gallery-dl")
         self.assertEqual(detect_tool("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "yt-dlp")
-        self.assertEqual(detect_tool("https://www.redgifs.com/watch/exampleclip"), "yt-dlp")
+        # All redgifs.com URLs route to gallery-dl
+        for redgifs_url in (
+            "https://www.redgifs.com/watch/exampleclip",
+            "https://www.redgifs.com/search/gifs?query=editorial",
+            "https://www.redgifs.com/gifs/example",
+            "https://www.redgifs.com/users/creatorname",
+            "https://www.redgifs.com/niches/portraits",
+        ):
+            self.assertEqual(detect_tool(redgifs_url), "gallery-dl")
         self.assertEqual(detect_tool("https://www.instagram.com/reel/XYZ999/"), "yt-dlp")
         # User override honored
         self.assertEqual(detect_tool("https://www.youtube.com/watch?v=abc", preferred="gallery-dl"), "gallery-dl")
         self.assertEqual(detect_tool("https://www.instagram.com/p/ABC/", preferred="yt-dlp"), "yt-dlp")
 
-        # Dangerous / non-HTTP URLs rejected
-        for bad in ("file:///etc/passwd", "-o /tmp/pwn", "javascript:alert(1)", "ftp://example.com/a", "http://bad host"):
+        # Dangerous / non-HTTP / bare homepage URLs rejected
+        for bad in (
+            "file:///etc/passwd",
+            "-o /tmp/pwn",
+            "javascript:alert(1)",
+            "ftp://example.com/a",
+            "http://bad host",
+            "https://www.redgifs.com",
+            "https://www.redgifs.com/",
+            "https://www.reddit.com/",
+        ):
             with self.assertRaises(InvalidDownloadUrlError):
                 validate_download_url(bad)
 
-        # Command builder includes --write-metadata / --write-info-json, '--', and auto-attaches cookies.txt
+        # Command builder includes --write-metadata, Reddit REST/Firefox flags, '--', and auto-attaches cookies.txt
         cookies_path = self.config_dir / "cookies.txt"
         runner = DownloadRunner(storage=self.storage, cookies_path=cookies_path)
         staging_dir = self.storage.resolve_inbox_job_dir("download-test01")
 
         cmd_no_cookies, used = runner.build_command(
             tool="gallery-dl",
-            url="https://www.instagram.com/p/ABC123/",
+            url="https://www.reddit.com/r/celebs/top/?t=week",
             staging_dir=staging_dir,
+            max_items_override=50,
         )
         self.assertFalse(used)
         self.assertIn("--write-metadata", cmd_no_cookies)
+        self.assertIn("extractor.reddit.api=rest", cmd_no_cookies)
+        self.assertIn("extractor.reddit.browser=firefox", cmd_no_cookies)
+        self.assertIn("--range", cmd_no_cookies)
+        self.assertIn("1-50", cmd_no_cookies)
         self.assertNotIn("--cookies", cmd_no_cookies)
         self.assertEqual(cmd_no_cookies[-2], "--")
+
+        # Explicit unlimited omits --range
+        cmd_unlimited, _ = runner.build_command(
+            tool="gallery-dl",
+            url="https://www.reddit.com/r/celebs/top/?t=week",
+            staging_dir=staging_dir,
+            unlimited=True,
+        )
+        self.assertNotIn("--range", cmd_unlimited)
 
         # Save valid Netscape cookies.txt -> 0600 permissions + auto-attached to command
         sample_cookies = (
@@ -222,13 +254,25 @@ class Phase3DownloadAndStagingTest(unittest.TestCase):
         self.assertIn("instagram.com", status["domains"])
         self.assertEqual(os.stat(cookies_path).st_mode & 0o777, 0o600)
 
+        cmd_gdl_cookies, used_gdl = runner.build_command(
+            tool="gallery-dl",
+            url="https://www.reddit.com/r/celebs/",
+            staging_dir=staging_dir,
+        )
+        self.assertTrue(used_gdl)
+        self.assertIn("--cookies", cmd_gdl_cookies)
+        self.assertIn(str(cookies_path), cmd_gdl_cookies)
+
         cmd_with_cookies, used2 = runner.build_command(
             tool="yt-dlp",
             url="https://www.youtube.com/watch?v=test123",
             staging_dir=staging_dir,
+            max_items_override=25,
         )
         self.assertTrue(used2)
         self.assertIn("--write-info-json", cmd_with_cookies)
+        self.assertIn("--max-downloads", cmd_with_cookies)
+        self.assertIn("25", cmd_with_cookies)
         self.assertIn("--cookies", cmd_with_cookies)
         self.assertEqual(cmd_with_cookies[-2], "--")
 
@@ -389,6 +433,90 @@ class Phase3DownloadAndStagingTest(unittest.TestCase):
         self.assertEqual(final_job["attempt_count"], 2)
         self.assertEqual(final_job["result"]["imported"], 1)
         self.assertTrue(any("Scheduling retry 2/2" in log["message"] for log in final_job["logs"]))
+
+    def test_yt_dlp_exit_code_101_is_success_and_max_items_migration_is_safe(self) -> None:
+        from unittest import mock
+
+        class _FakeProc:
+            def __init__(self, lines: list[str], returncode: int) -> None:
+                self.stdout = iter(lines)
+                self._returncode = returncode
+
+            def wait(self, timeout=None) -> int:
+                return self._returncode
+
+            def kill(self) -> None:
+                pass
+
+        runner = DownloadRunner(storage=self.storage, cookies_path=self.config_dir / "cookies.txt")
+        captured_logs: list[tuple[str, str]] = []
+        with mock.patch("app.services.downloader.shutil.which", return_value="/usr/bin/yt-dlp"):
+            with mock.patch(
+                "app.services.downloader.subprocess.Popen",
+                return_value=_FakeProc(
+                    ["[download] Downloading item 1 of 5\n", "ERROR: Maximum number of downloads reached, stopping\n"],
+                    101,
+                ),
+            ):
+                outcome = runner.run(
+                    job_id="download-limit101",
+                    url="https://www.youtube.com/@example/videos",
+                    tool="yt-dlp",
+                    max_items_override=5,
+                    log_callback=lambda msg, lvl: captured_logs.append((msg, lvl)),
+                )
+
+        self.assertEqual(outcome.exit_code, 101)
+        self.assertTrue(outcome.reached_item_limit)
+        self.assertEqual(outcome.max_items_applied, 5)
+        self.assertTrue(any("exit code 101" in msg for msg, _ in captured_logs))
+
+        # Verify legacy SQLite database without jobs.max_items upgrades in place without losing rows
+        legacy_db_path = self.root / "legacy_centerfold.db"
+        legacy_db = Database(legacy_db_path)
+        with legacy_db.connect() as conn:
+            conn.executescript(
+                """
+                CREATE TABLE schema_migrations (
+                    version TEXT PRIMARY KEY,
+                    applied_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+                );
+                CREATE TABLE jobs (
+                    id TEXT PRIMARY KEY,
+                    job_type TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'queued',
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    result_json TEXT,
+                    error_message TEXT,
+                    progress_current INTEGER NOT NULL DEFAULT 0,
+                    progress_total INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+                    started_at TEXT,
+                    finished_at TEXT,
+                    attempt_count INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 3,
+                    next_run_at TEXT
+                );
+                INSERT INTO schema_migrations (version) VALUES ('001_initial_schema');
+                INSERT INTO schema_migrations (version) VALUES ('002_phase2_follow_and_tags');
+                INSERT INTO schema_migrations (version) VALUES ('003_phase3_download_queue');
+                INSERT INTO schema_migrations (version) VALUES ('004_phase5_scheduler_and_tags');
+                INSERT INTO jobs (id, job_type, status, payload_json)
+                VALUES ('legacy-job-1', 'download', 'completed', '{"url":"https://example.com/a"}');
+                """
+            )
+
+        legacy_db.run_migrations()
+        # Second call must also be idempotent
+        legacy_db.run_migrations()
+
+        with legacy_db.connect() as conn:
+            cols = {row["name"] for row in conn.execute("PRAGMA table_info(jobs)").fetchall()}
+            self.assertIn("max_items", cols)
+            preserved = conn.execute("SELECT id, status, max_items FROM jobs WHERE id = 'legacy-job-1'").fetchone()
+            self.assertIsNotNone(preserved)
+            self.assertEqual(preserved["status"], "completed")
+            self.assertIsNone(preserved["max_items"])
 
 
 if __name__ == "__main__":

@@ -20,6 +20,7 @@ import { DownloadProfilesView } from './components/DownloadProfilesView';
 import { DownloadsView } from './components/DownloadsView';
 import { FeedView, type FeedScope } from './components/FeedView';
 import { IntegrationsSettingsView } from './components/IntegrationsSettingsView';
+import { LibraryPreferencesView } from './components/LibraryPreferencesView';
 import { Lightbox } from './components/Lightbox';
 import { PeopleDirectoryView } from './components/PeopleDirectoryView';
 import { PersonProfilePage } from './components/PersonProfilePage';
@@ -100,6 +101,7 @@ import type {
 
 type PrimarySection = 'feed' | 'people' | 'tags' | 'discover' | 'downloads' | 'unsorted' | 'settings';
 type SettingsSubTab =
+  | 'preferences'
   | 'providers'
   | 'integrations'
   | 'download_profiles'
@@ -119,6 +121,52 @@ function seededShuffle<T>(arr: T[], seed: number): T[] {
     [copy[i], copy[j]] = [copy[j], copy[i]];
   }
   return copy;
+}
+
+const CLIP_MAX_DURATION_STORAGE_KEY = 'centerfold.clip_max_duration_sec';
+const DEFAULT_CLIP_MAX_DURATION_SEC = 60;
+
+function clampClipDurationSec(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_CLIP_MAX_DURATION_SEC;
+  return Math.max(5, Math.min(3600, Math.round(value)));
+}
+
+function readStoredClipMaxDuration(): number {
+  try {
+    const raw = window.localStorage.getItem(CLIP_MAX_DURATION_STORAGE_KEY);
+    if (!raw) return DEFAULT_CLIP_MAX_DURATION_SEC;
+    return clampClipDurationSec(Number.parseInt(raw, 10));
+  } catch {
+    return DEFAULT_CLIP_MAX_DURATION_SEC;
+  }
+}
+
+function isLocalMediaClip(item: MediaItem, clipMaxDurationSec: number): boolean {
+  if (item.media_type === 'gif') return true;
+  if (item.media_type === 'video') {
+    return item.duration_sec === null || item.duration_sec < clipMaxDurationSec;
+  }
+  return false;
+}
+
+function isLocalMediaLongVideo(item: MediaItem, clipMaxDurationSec: number): boolean {
+  return (
+    item.media_type === 'video' &&
+    item.duration_sec !== null &&
+    item.duration_sec >= clipMaxDurationSec
+  );
+}
+
+function matchesMediaTypeFilter(
+  item: MediaItem,
+  filter: MediaTypeFilter,
+  clipMaxDurationSec: number,
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'photos') return item.media_type === 'image';
+  if (filter === 'clips') return isLocalMediaClip(item, clipMaxDurationSec);
+  if (filter === 'videos') return isLocalMediaLongVideo(item, clipMaxDurationSec);
+  return true;
 }
 
 const EMPTY_DISCOVER_FILTERS: DiscoverFilterState = {
@@ -201,6 +249,7 @@ export default function App() {
   // Feed & Unsorted state
   const [feedScope, setFeedScope] = useState<FeedScope>('all');
   const [feedMediaType, setFeedMediaType] = useState<MediaTypeFilter>('all');
+  const [clipMaxDurationSec, setClipMaxDurationSec] = useState<number>(readStoredClipMaxDuration);
   const [feedTag, setFeedTag] = useState('');
   const [feedSearch, setFeedSearch] = useState('');
   const [feedShuffleSeed, setFeedShuffleSeed] = useState<number | null>(null);
@@ -335,6 +384,7 @@ export default function App() {
         profilesList,
         schedulesList,
         hubTagList,
+        prefs,
       ] = await Promise.all([
         centerfoldApi.health(),
         centerfoldApi.layout(),
@@ -350,6 +400,7 @@ export default function App() {
         centerfoldApi.listDownloadProfiles().catch(() => INITIAL_PREVIEW_DOWNLOAD_PROFILES),
         centerfoldApi.listDownloadSchedules().catch(() => []),
         centerfoldApi.listHubTags({ limit: 250 }).catch(() => []),
+        centerfoldApi.getPreferences().catch(() => null),
       ]);
       setHealth(h);
       setLayout(lay);
@@ -367,11 +418,38 @@ export default function App() {
       setDownloadProfiles(profilesList);
       setDownloadSchedules(schedulesList);
       setHubTags(hubTagList);
+      if (prefs?.clip_max_duration_sec) {
+        const clamped = clampClipDurationSec(prefs.clip_max_duration_sec);
+        setClipMaxDurationSec(clamped);
+        try {
+          window.localStorage.setItem(CLIP_MAX_DURATION_STORAGE_KEY, String(clamped));
+        } catch {
+          // ignore storage quota errors
+        }
+      }
       setBackendConnected(true);
     } catch {
       setBackendConnected(false);
     }
   }, []);
+
+  const handleChangeClipMaxDuration = useCallback(
+    async (nextSec: number) => {
+      const clamped = clampClipDurationSec(nextSec);
+      setClipMaxDurationSec(clamped);
+      setFeedPage(1);
+      setProfileMediaPage(1);
+      try {
+        window.localStorage.setItem(CLIP_MAX_DURATION_STORAGE_KEY, String(clamped));
+      } catch {
+        // ignore storage quota errors
+      }
+      if (backendConnected) {
+        await centerfoldApi.updatePreferences({ clip_max_duration_sec: clamped });
+      }
+    },
+    [backendConnected],
+  );
 
   useEffect(() => {
     void probeSystem();
@@ -486,6 +564,7 @@ export default function App() {
         const res = await centerfoldApi.listMedia({
           section: effectiveSection,
           mediaType: feedMediaType,
+          clipMaxDurationSec,
           favoritesOnly: effectiveFavorites,
           tag: isUnsortedView ? null : feedTag || null,
           q: feedSearch || null,
@@ -507,8 +586,7 @@ export default function App() {
     let filtered = localMedia.filter((item) => {
       if (effectiveSection && item.library_section !== effectiveSection) return false;
       if (effectiveFavorites && !item.is_favorite) return false;
-      if (feedMediaType === 'photos' && item.media_type !== 'image') return false;
-      if (feedMediaType === 'clips' && item.media_type === 'image') return false;
+      if (!matchesMediaTypeFilter(item, feedMediaType, clipMaxDurationSec)) return false;
       if (!isUnsortedView && feedTag && !item.tags.includes(feedTag)) return false;
       if (q) {
         const hay = `${item.filename} ${item.person_name ?? ''} ${item.artist_name ?? ''} ${item.source_name ?? ''}`.toLowerCase();
@@ -533,6 +611,7 @@ export default function App() {
     section,
     feedScope,
     feedMediaType,
+    clipMaxDurationSec,
     feedTag,
     feedSearch,
     feedShuffleSeed,
@@ -552,10 +631,7 @@ export default function App() {
       return;
     }
     const effectiveSource =
-      profileSourceFilter === '__stash_scenes__' ||
-      profileSourceFilter === '__download_sources__'
-        ? 'All'
-        : profileSourceFilter;
+      profileSourceFilter === '__stash_scenes__' ? 'All' : profileSourceFilter;
 
     setProfileLoading(true);
     if (backendConnected) {
@@ -563,6 +639,7 @@ export default function App() {
         const res = await centerfoldApi.getPersonProfile(activePersonId, {
           source: effectiveSource,
           mediaType: profileMediaType,
+          clipMaxDurationSec,
           page: profileMediaPage,
           pageSize: 48,
         });
@@ -604,9 +681,7 @@ export default function App() {
       if (effectiveSource !== 'All' && (m.source_name || '_General') !== effectiveSource) {
         return false;
       }
-      if (profileMediaType === 'photos' && m.media_type !== 'image') return false;
-      if (profileMediaType === 'clips' && m.media_type === 'image') return false;
-      return true;
+      return matchesMediaTypeFilter(m, profileMediaType, clipMaxDurationSec);
     });
 
     setProfilePerson({
@@ -614,7 +689,8 @@ export default function App() {
       media_counts: {
         total: allForPerson.length,
         photos: allForPerson.filter((m) => m.media_type === 'image').length,
-        clips: allForPerson.filter((m) => m.media_type !== 'image').length,
+        clips: allForPerson.filter((m) => isLocalMediaClip(m, clipMaxDurationSec)).length,
+        videos: allForPerson.filter((m) => isLocalMediaLongVideo(m, clipMaxDurationSec)).length,
       },
     });
     setProfileSources(sourcesArr);
@@ -629,6 +705,7 @@ export default function App() {
     localMedia,
     profileSourceFilter,
     profileMediaType,
+    clipMaxDurationSec,
     profileMediaPage,
   ]);
 
@@ -652,7 +729,7 @@ export default function App() {
     if (backendConnected) {
       const [stashRes, whisparrRes] = await Promise.all([
         centerfoldApi
-          .getPersonStashScenes(activePersonId, { page: profileStashPage, perPage: 24 })
+          .getPersonStashScenes(activePersonId, { page: profileStashPage, perPage: 48 })
           .catch(() => null),
         centerfoldApi.getPersonWhisparrStatus(activePersonId).catch(() => null),
       ]);
@@ -1249,13 +1326,19 @@ export default function App() {
       } catch {
         // ignore
       }
-      const isVideoHost = /youtube|youtu\.be|vimeo|tiktok|redgifs|v\.redd\.it/i.test(domain);
+      const isGalleryHost = /(?:^|\.)redgifs\.com$/i.test(domain);
+      const isVideoHost =
+        !isGalleryHost && /youtube|youtu\.be|vimeo|tiktok|v\.redd\.it/i.test(domain);
       const resolvedTool =
         payload.tool && payload.tool !== 'auto'
           ? payload.tool
           : isVideoHost
             ? 'yt-dlp'
             : 'gallery-dl';
+      const appliedMax =
+        payload.max_items !== undefined && payload.max_items !== null && payload.max_items > 0
+          ? payload.max_items
+          : null;
       const jobId = `download-prev-${Date.now().toString(36)}-${idx}`;
       return {
         id: jobId,
@@ -1266,6 +1349,7 @@ export default function App() {
           domain,
           requested_tool: payload.tool ?? 'auto',
           resolved_tool: resolvedTool,
+          max_items: appliedMax,
           person_id: payload.person_id ?? null,
           person_name: assignedPerson,
           source_override: payload.source_override ?? null,
@@ -1273,6 +1357,7 @@ export default function App() {
         result: {
           tool: resolvedTool,
           used_cookies: cookiesStatus.exists,
+          max_items_applied: appliedMax ?? 0,
           staged_files: 3,
           imported: 2,
           duplicates_skipped: 1,
@@ -1283,6 +1368,7 @@ export default function App() {
         progress_total: 3,
         attempt_count: 1,
         max_attempts: payload.max_attempts ?? 3,
+        max_items: appliedMax,
         next_retry_at: null,
         target_domain: domain,
         error_message: null,
@@ -1293,7 +1379,7 @@ export default function App() {
           {
             id: 1,
             level: 'INFO',
-            message: `Preview mode: staged into /data/_Inbox/${jobId}/ via ${resolvedTool} (--write-metadata${cookiesStatus.exists ? ', --cookies /config/cookies.txt' : ''}).`,
+            message: `Preview mode: staged into /data/_Inbox/${jobId}/ via ${resolvedTool} (--write-metadata${appliedMax ? `, max_items=${appliedMax}` : ', unlimited'}${cookiesStatus.exists ? ', --cookies /config/cookies.txt' : ''}).`,
             created_at: now,
           },
           {
@@ -2814,6 +2900,7 @@ export default function App() {
               mediaTotalPages={profileMediaTotalPages}
               selectedSource={profileSourceFilter}
               mediaType={profileMediaType}
+              clipMaxDurationSec={clipMaxDurationSec}
               loading={profileLoading}
               stashScenes={profileStashScenes}
               stashLoading={profileStashLoading}
@@ -2992,6 +3079,7 @@ export default function App() {
               <div className="flex flex-wrap items-center gap-1 self-start rounded-lg border border-zinc-800/80 bg-[#121215] p-1 w-fit">
                 {(
                   [
+                    { id: 'preferences', label: 'Library' },
                     { id: 'providers', label: 'Providers' },
                     { id: 'integrations', label: 'Stash & Whisparr' },
                     { id: 'download_profiles', label: 'Download Sources' },
@@ -3014,6 +3102,14 @@ export default function App() {
                   </button>
                 ))}
               </div>
+
+              {settingsTab === 'preferences' && (
+                <LibraryPreferencesView
+                  clipMaxDurationSec={clipMaxDurationSec}
+                  backendConnected={backendConnected}
+                  onSaveClipMaxDuration={handleChangeClipMaxDuration}
+                />
+              )}
 
               {settingsTab === 'providers' && (
                 <ProvidersSettingsView

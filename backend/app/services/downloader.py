@@ -1,4 +1,4 @@
-"""Smart download tool routing (gallery-dl / yt-dlp) and safe subprocess execution into /media/_Inbox/<job_id>/."""
+"""Smart download tool routing (gallery-dl / yt-dlp) and safe subprocess execution into /data/_Inbox/<job_id>/."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Literal
+from typing import Any, Callable, Literal
 from urllib.parse import urlparse
 
 from app.storage import StorageManager
@@ -18,12 +18,16 @@ logger = logging.getLogger("centerfold.downloader")
 ToolChoice = Literal["auto", "gallery-dl", "yt-dlp"]
 ResolvedTool = Literal["gallery-dl", "yt-dlp"]
 
+# Hosts that should always route to gallery-dl even when path hints like /watch/ appear
+_GALLERY_HOSTS = frozenset({
+    "redgifs.com",
+})
+
 _VIDEO_HOSTS = frozenset({
     "youtube.com",
     "youtu.be",
     "vimeo.com",
     "tiktok.com",
-    "redgifs.com",
     "v.redd.it",
     "twitch.tv",
     "clips.twitch.tv",
@@ -61,6 +65,7 @@ def validate_download_url(raw_url: str) -> tuple[str, str]:
       - Must be http:// or https://
       - Must have a non-empty hostname without whitespace or control chars
       - Must not start with '-' (prevents CLI flag injection)
+      - Must not be a bare homepage URL without a path or query
     Returns (cleaned_url, normalized_hostname).
     """
     cleaned = (raw_url or "").strip()
@@ -77,8 +82,14 @@ def validate_download_url(raw_url: str) -> tuple[str, str]:
             f"Unsupported URL scheme '{parsed.scheme or 'none'}'. Only http:// and https:// URLs are allowed."
         )
     host = (parsed.hostname or "").strip().lower()
-    if not host or "." not in host and host != "localhost":
+    if not host or ("." not in host and host != "localhost"):
         raise InvalidDownloadUrlError(f"Download URL has an invalid hostname: '{cleaned[:80]}'.")
+
+    if not parsed.path.strip("/") and not parsed.query.strip():
+        raise InvalidDownloadUrlError(
+            f"Bare homepage URLs ('{cleaned}') are not supported. "
+            "Paste a specific profile, search, gallery, post, or video URL instead."
+        )
 
     return cleaned, host
 
@@ -89,7 +100,7 @@ def _host_in_set(host: str, domains: frozenset[str]) -> bool:
 
 def detect_tool(url: str, preferred: ToolChoice = "auto") -> ResolvedTool:
     """
-    Route URLs cleanly between gallery-dl (images/galleries/social posts) and yt-dlp (video platforms/clips).
+    Route URLs cleanly between gallery-dl (images/galleries/social posts/RedGifs) and yt-dlp (video platforms/clips).
     Honors explicit user overrides ('gallery-dl' or 'yt-dlp').
     """
     if preferred == "gallery-dl":
@@ -101,6 +112,8 @@ def detect_tool(url: str, preferred: ToolChoice = "auto") -> ResolvedTool:
     parsed = urlparse(clean_url)
     path_and_query = f"{parsed.path}?{parsed.query}" if parsed.query else parsed.path
 
+    if _host_in_set(host, _GALLERY_HOSTS):
+        return "gallery-dl"
     if _host_in_set(host, _VIDEO_HOSTS):
         return "yt-dlp"
     if _VIDEO_PATH_HINTS.search(path_and_query):
@@ -149,6 +162,28 @@ class DownloadRunner:
             raise ValueError("Archive path escaped archives directory.")
         return candidate
 
+    @staticmethod
+    def _resolve_effective_max_items(
+        *,
+        profile: Any | None = None,
+        max_items_override: int | None = None,
+        unlimited: bool = False,
+    ) -> int | None:
+        if unlimited:
+            return None
+        if max_items_override is not None:
+            raw = int(max_items_override)
+            if raw <= 0:
+                return None
+            return max(1, min(raw, 10000))
+        profile_cap = getattr(profile, "max_items", None) if profile is not None else None
+        if profile_cap is None:
+            return None
+        raw = int(profile_cap)
+        if raw <= 0:
+            return None
+        return max(1, min(raw, 10000))
+
     def build_command(
         self,
         *,
@@ -157,22 +192,22 @@ class DownloadRunner:
         staging_dir: Path,
         profile: Any | None = None,
         max_items_override: int | None = None,
+        unlimited: bool = False,
     ) -> tuple[list[str], bool]:
         """
         Construct the exact argv list for subprocess execution (shell=False, '--' before URL).
-        Applies strictly typed per-source DownloadSourceProfile settings (max_items, pacing,
-        media filter, max filesize, incremental download archive) plus --cookies when present.
+        Applies Reddit REST API + Firefox UA flags for gallery-dl, strictly typed per-source
+        DownloadSourceProfile settings (max_items, pacing, media filter, max filesize,
+        incremental download archive), and --cookies whenever /config/cookies.txt is non-empty.
         """
         clean_url, _ = validate_download_url(url)
         use_cookies = self.has_cookies()
 
-        effective_max_items = (
-            max_items_override
-            if max_items_override is not None
-            else (getattr(profile, "max_items", None) if profile is not None else None)
+        effective_max_items = self._resolve_effective_max_items(
+            profile=profile,
+            max_items_override=max_items_override,
+            unlimited=unlimited,
         )
-        if effective_max_items is not None:
-            effective_max_items = max(1, min(int(effective_max_items), 10000))
 
         sleep_sec = float(getattr(profile, "sleep_request_sec", 1.0)) if profile is not None else 1.0
         sleep_sec = max(0.0, min(sleep_sec, 30.0))
@@ -186,6 +221,10 @@ class DownloadRunner:
                 "gallery-dl",
                 "--write-metadata",
                 "--no-mtime",
+                "-o",
+                "extractor.reddit.api=rest",
+                "-o",
+                "extractor.reddit.browser=firefox",
                 "--sleep-request",
                 f"{sleep_sec:.1f}" if sleep_sec.is_integer() else f"{sleep_sec:.2f}",
                 "-d",
@@ -243,11 +282,13 @@ class DownloadRunner:
         tool: ResolvedTool,
         profile: Any | None = None,
         max_items_override: int | None = None,
+        unlimited: bool = False,
         log_callback: Callable[[str, str], None] | None = None,
     ) -> DownloadRunOutcome:
         """
         Run gallery-dl or yt-dlp strictly inside /data/_Inbox/<job_id>/.
         Streams stdout/stderr lines live to log_callback(message, level).
+        Treats yt-dlp exit code 101 ('Maximum download limit reached') as a clean success.
         """
         def _emit(msg: str, level: str = "INFO") -> None:
             if log_callback:
@@ -267,16 +308,21 @@ class DownloadRunner:
             staging_dir=staging_dir,
             profile=profile,
             max_items_override=max_items_override,
+            unlimited=unlimited,
         )
         cmd[0] = binary
 
-        effective_max_items = (
-            max_items_override
-            if max_items_override is not None
-            else (getattr(profile, "max_items", None) if profile is not None else None)
+        effective_max_items = self._resolve_effective_max_items(
+            profile=profile,
+            max_items_override=max_items_override,
+            unlimited=unlimited,
         )
         profile_slug = str(getattr(profile, "slug", "default")) if profile is not None else None
-        limit_note = f", max_items={effective_max_items}" if effective_max_items is not None else ""
+        limit_note = (
+            f", max_items={effective_max_items}"
+            if effective_max_items is not None
+            else ", max_items=unlimited"
+        )
         profile_note = f", profile={profile_slug}" if profile_slug else ""
         _emit(
             f"Starting {tool} into /data/_Inbox/{staging_dir.name}/ "
@@ -332,7 +378,7 @@ class DownloadRunner:
             )
 
         if reached_limit:
-            _emit(f"{tool} stopped cleanly after reaching max_items={effective_max_items}.", "INFO")
+            _emit(f"{tool} stopped cleanly after reaching max_items={effective_max_items} (exit code 101).", "INFO")
         else:
             _emit(f"{tool} finished cleanly (exit code 0).", "INFO")
 

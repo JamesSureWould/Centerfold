@@ -111,6 +111,7 @@ class BackgroundWorker:
         source_override: str | None = None,
         tool: ToolChoice = "auto",
         max_attempts: int | None = None,
+        max_items: int | None = None,
         max_items_override: int | None = None,
         schedule_id: int | None = None,
         sync: bool = False,
@@ -121,6 +122,14 @@ class BackgroundWorker:
 
         created_jobs: list[dict[str, Any]] = []
         attempts = max_attempts if max_attempts is not None else self.default_max_attempts
+
+        # Distinguish explicit unlimited (max_items == 0) vs explicit cap (> 0) vs profile default (None)
+        explicit_unlimited = max_items is not None and int(max_items) == 0
+        explicit_cap: int | None = None
+        if max_items is not None and int(max_items) > 0:
+            explicit_cap = max(1, min(int(max_items), 10000))
+        elif max_items_override is not None and int(max_items_override) > 0:
+            explicit_cap = max(1, min(int(max_items_override), 10000))
 
         # Validate every URL before creating any jobs so bad batches fail atomically
         validated: list[tuple[str, str, str, str | None, int | None]] = []
@@ -135,11 +144,14 @@ class BackgroundWorker:
             if effective_preferred == "auto" and profile is not None and profile.preferred_tool != "auto":
                 effective_preferred = profile.preferred_tool
             resolved_tool = detect_tool(clean_url, preferred=effective_preferred)
-            effective_max = (
-                max_items_override
-                if max_items_override is not None
-                else (profile.max_items if profile is not None else None)
-            )
+
+            if explicit_unlimited:
+                effective_max: int | None = None
+            elif explicit_cap is not None:
+                effective_max = explicit_cap
+            else:
+                effective_max = profile.max_items if profile is not None else None
+
             validated.append((clean_url, host, resolved_tool, profile.slug if profile else None, effective_max))
 
         for clean_url, host, resolved_tool, profile_slug, effective_max in validated:
@@ -149,8 +161,10 @@ class BackgroundWorker:
                 "requested_tool": tool,
                 "resolved_tool": resolved_tool,
                 "profile_slug": profile_slug,
-                "max_items_override": max_items_override,
+                "max_items": effective_max,
+                "max_items_override": explicit_cap,
                 "effective_max_items": effective_max,
+                "unlimited": explicit_unlimited,
                 "schedule_id": schedule_id,
                 "person_id": person_id,
                 "person_name": person_name.strip() if person_name and person_name.strip() else None,
@@ -161,8 +175,13 @@ class BackgroundWorker:
                 payload=payload,
                 max_attempts=attempts,
                 target_domain=host,
+                max_items=effective_max,
             )
-            cap_note = f", max_items={effective_max}" if effective_max is not None else ""
+            cap_note = (
+                f", max_items={effective_max}"
+                if effective_max is not None
+                else ", max_items=unlimited"
+            )
             prof_note = f", profile={profile_slug}" if profile_slug else ""
             self.jobs_repo.append_log(
                 str(job["id"]),
@@ -261,7 +280,17 @@ class BackgroundWorker:
         domain = payload.get("domain") or job.get("target_domain")
         requested_tool: ToolChoice = payload.get("requested_tool") or "auto"
         source_override = payload.get("source_override")
-        max_items_override = payload.get("max_items_override")
+        unlimited = bool(payload.get("unlimited", False))
+        job_max_items = job.get("max_items")
+        max_items_override = (
+            None
+            if unlimited
+            else (
+                job_max_items
+                if job_max_items is not None
+                else payload.get("max_items_override")
+            )
+        )
         profile = (
             self.download_profiles.resolve_for_url(url, source_override=source_override)
             if self.download_profiles is not None
@@ -292,6 +321,7 @@ class BackgroundWorker:
                 tool=resolved_tool,
                 profile=profile,
                 max_items_override=max_items_override,
+                unlimited=unlimited,
                 log_callback=_log,
             )
             staging_result = await self.staging.process_job_inbox(

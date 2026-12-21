@@ -52,7 +52,13 @@ class PeopleRepository:
     def __init__(self, db: Database) -> None:
         self.db = db
 
-    def _hydrate_person(self, conn: sqlite3.Connection, row: sqlite3.Row) -> dict[str, Any]:
+    def _hydrate_person(
+        self,
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        *,
+        clip_max_duration_sec: int = 60,
+    ) -> dict[str, Any]:
         person_id = int(row["id"])
         aliases = [
             {
@@ -96,11 +102,23 @@ class PeopleRepository:
             SELECT
                 COUNT(*) AS total_media,
                 SUM(CASE WHEN media_type = 'image' THEN 1 ELSE 0 END) AS photo_count,
-                SUM(CASE WHEN media_type IN ('video', 'gif') THEN 1 ELSE 0 END) AS clip_count
+                SUM(
+                    CASE
+                        WHEN media_type = 'gif'
+                          OR (media_type = 'video' AND (duration_sec IS NULL OR duration_sec < ?))
+                        THEN 1 ELSE 0
+                    END
+                ) AS clip_count,
+                SUM(
+                    CASE
+                        WHEN media_type = 'video' AND duration_sec IS NOT NULL AND duration_sec >= ?
+                        THEN 1 ELSE 0
+                    END
+                ) AS video_count
             FROM media_items
             WHERE person_id = ?
             """,
-            (person_id,),
+            (clip_max_duration_sec, clip_max_duration_sec, person_id),
         ).fetchone()
 
         avatar_thumb: str | None = None
@@ -133,6 +151,7 @@ class PeopleRepository:
                 "total": int(counts["total_media"] or 0),
                 "photos": int(counts["photo_count"] or 0),
                 "clips": int(counts["clip_count"] or 0),
+                "videos": int(counts["video_count"] or 0),
             },
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
@@ -148,6 +167,7 @@ class PeopleRepository:
         sort_dir: str = "asc",
         page: int = 1,
         page_size: int = 24,
+        clip_max_duration_sec: int = 60,
     ) -> dict[str, Any]:
         safe_page = max(1, page)
         safe_page_size = max(1, min(page_size, 200))
@@ -208,7 +228,10 @@ class PeopleRepository:
                 [*params, safe_page_size, offset],
             ).fetchall()
 
-            items = [self._hydrate_person(conn, row) for row in rows]
+            items = [
+                self._hydrate_person(conn, row, clip_max_duration_sec=clip_max_duration_sec)
+                for row in rows
+            ]
             total_pages = max(1, math.ceil(total / safe_page_size)) if total > 0 else 1
             return {
                 "items": items,
@@ -227,12 +250,12 @@ class PeopleRepository:
         )
         return result["items"]
 
-    def get_person(self, person_id: int) -> dict[str, Any]:
+    def get_person(self, person_id: int, *, clip_max_duration_sec: int = 60) -> dict[str, Any]:
         with self.db.transaction() as conn:
             row = conn.execute("SELECT * FROM people WHERE id = ?", (person_id,)).fetchone()
             if row is None:
                 raise EntityNotFoundError(f"Person {person_id} not found.")
-            return self._hydrate_person(conn, row)
+            return self._hydrate_person(conn, row, clip_max_duration_sec=clip_max_duration_sec)
 
     def get_person_sources(self, person_id: int) -> list[dict[str, Any]]:
         """Return available Source folders and exact media counts for a Person."""
@@ -756,6 +779,7 @@ class MediaRepository:
         library_section: str | None = None,
         source_name: str | None = None,
         media_type: str | None = None,
+        clip_max_duration_sec: int = 60,
         favorites_only: bool = False,
         tag: str | None = None,
         search: str | None = None,
@@ -766,6 +790,7 @@ class MediaRepository:
     ) -> dict[str, Any]:
         safe_page = max(1, page)
         safe_page_size = max(1, min(page_size, 200))
+        safe_clip_limit = max(5, min(int(clip_max_duration_sec), 3600))
         offset = (safe_page - 1) * safe_page_size
 
         clauses: list[str] = []
@@ -789,7 +814,15 @@ class MediaRepository:
             if mt == "photos":
                 clauses.append("m.media_type = 'image'")
             elif mt == "clips":
-                clauses.append("m.media_type IN ('video', 'gif')")
+                clauses.append(
+                    "(m.media_type = 'gif' OR (m.media_type = 'video' AND (m.duration_sec IS NULL OR m.duration_sec < ?)))"
+                )
+                params.append(safe_clip_limit)
+            elif mt == "videos":
+                clauses.append(
+                    "(m.media_type = 'video' AND m.duration_sec IS NOT NULL AND m.duration_sec >= ?)"
+                )
+                params.append(safe_clip_limit)
             elif mt in {"image", "video", "gif"}:
                 clauses.append("m.media_type = ?")
                 params.append(mt)
@@ -1189,16 +1222,22 @@ class JobRepository:
         *,
         max_attempts: int = 3,
         target_domain: str | None = None,
+        max_items: int | None = None,
     ) -> dict[str, Any]:
         job_id = f"{job_type}-{uuid.uuid4().hex[:12]}"
         safe_max = max(1, min(int(max_attempts), 10))
+        safe_max_items = (
+            max(1, min(int(max_items), 10000))
+            if max_items is not None and int(max_items) > 0
+            else None
+        )
         with self.db.transaction() as conn:
             conn.execute(
                 """
-                INSERT INTO jobs (id, job_type, status, payload_json, max_attempts, target_domain)
-                VALUES (?, ?, 'queued', ?, ?, ?)
+                INSERT INTO jobs (id, job_type, status, payload_json, max_attempts, target_domain, max_items)
+                VALUES (?, ?, 'queued', ?, ?, ?, ?)
                 """,
-                (job_id, job_type, json.dumps(payload or {}), safe_max, target_domain),
+                (job_id, job_type, json.dumps(payload or {}), safe_max, target_domain, safe_max_items),
             )
             row = conn.execute("SELECT * FROM jobs WHERE id = ?", (job_id,)).fetchone()
             assert row is not None
@@ -1472,6 +1511,7 @@ class JobRepository:
             "progress_total": int(row["progress_total"]),
             "attempt_count": int(row["attempt_count"]) if "attempt_count" in row_keys else 0,
             "max_attempts": int(row["max_attempts"]) if "max_attempts" in row_keys else 3,
+            "max_items": int(row["max_items"]) if ("max_items" in row_keys and row["max_items"] is not None) else None,
             "next_retry_at": row["next_retry_at"] if "next_retry_at" in row_keys else None,
             "target_domain": row["target_domain"] if "target_domain" in row_keys else None,
             "error_message": row["error_message"],

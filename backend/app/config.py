@@ -63,6 +63,10 @@ class Settings(BaseSettings):
         return self.config_dir / "download_profiles.json"
 
     @property
+    def preferences_path(self) -> Path:
+        return self.config_dir / "preferences.json"
+
+    @property
     def cache_dir(self) -> Path:
         return self.config_dir / "cache"
 

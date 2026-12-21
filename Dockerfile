@@ -44,7 +44,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY backend/requirements.txt /app/requirements.txt
-RUN pip install --upgrade pip && pip install -r /app/requirements.txt
+RUN pip install --upgrade pip \
+    && pip install -r /app/requirements.txt \
+    && pip install --no-cache-dir --upgrade gallery-dl yt-dlp
 
 COPY backend/app /app/app
 COPY backend/tests /app/tests

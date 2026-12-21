@@ -150,13 +150,13 @@ def _starter_profiles() -> list[dict[str, Any]]:
             "display_name": "RedGifs",
             "domains": ["redgifs.com"],
             "enabled": True,
-            "preferred_tool": "yt-dlp",
+            "preferred_tool": "gallery-dl",
             "max_items": 50,
             "sleep_request_sec": 1.5,
             "media_filter": "videos",
             "use_archive": True,
             "max_filesize_mb": 250,
-            "notes": "Caps RedGifs pulls to 50 clips per batch.",
+            "notes": "Caps RedGifs pulls to 50 clips per batch via gallery-dl.",
             "is_builtin": True,
             "updated_at": now,
         },
@@ -286,6 +286,15 @@ class DownloadProfilesStore:
                 continue
             try:
                 norm = _validate_profile_dict(entry)
+                # Seamlessly migrate legacy builtin RedGifs profile from yt-dlp to gallery-dl
+                if (
+                    norm["slug"] == "redgifs"
+                    and norm.get("is_builtin")
+                    and norm.get("preferred_tool") == "yt-dlp"
+                    and norm.get("notes") == "Caps RedGifs pulls to 50 clips per batch."
+                ):
+                    norm["preferred_tool"] = "gallery-dl"
+                    norm["notes"] = "Caps RedGifs pulls to 50 clips per batch via gallery-dl."
                 if norm["slug"] not in seen:
                     seen.add(norm["slug"])
                     validated.append(norm)

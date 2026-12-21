@@ -129,7 +129,7 @@ class Phase1CoreInvariantsTest(unittest.TestCase):
         self.assertEqual(moved.read_bytes(), payload)
 
     def test_future_proof_identity_schema_aliases_and_external_ids(self) -> None:
-        self.assertEqual(self.db.current_migration_version(), "004_phase5_scheduler_and_tags")
+        self.assertEqual(self.db.current_migration_version(), "005_job_max_items")
         self.assertEqual(self.db.run_migrations(), [])
 
         created = self.people.create_person(

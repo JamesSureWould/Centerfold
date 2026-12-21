@@ -24,6 +24,7 @@ import type {
   IntegrationTestRequest,
   IntegrationTestResponse,
   JobRecord,
+  LibraryPreferences,
   LibrarySection,
   MediaItem,
   MediaReassignPayload,
@@ -163,6 +164,14 @@ export const centerfoldApi = {
       method: 'DELETE',
     }),
 
+  getPreferences: () => requestJson<LibraryPreferences>('/config/preferences'),
+
+  updatePreferences: (payload: { clip_max_duration_sec: number }) =>
+    requestJson<LibraryPreferences>('/config/preferences', {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+
   // Phase 2: Paginated People Directory & Profile
   listPeople: (params?: {
     q?: string;
@@ -190,6 +199,7 @@ export const centerfoldApi = {
     params?: {
       source?: string | null;
       mediaType?: MediaTypeFilter;
+      clipMaxDurationSec?: number;
       page?: number;
       pageSize?: number;
     },
@@ -197,6 +207,9 @@ export const centerfoldApi = {
     const query = new URLSearchParams();
     if (params?.source && params.source !== 'All') query.set('source', params.source);
     if (params?.mediaType && params.mediaType !== 'all') query.set('media_type', params.mediaType);
+    if (params?.clipMaxDurationSec) {
+      query.set('clip_max_duration_sec', String(params.clipMaxDurationSec));
+    }
     if (params?.page) query.set('page', String(params.page));
     if (params?.pageSize) query.set('page_size', String(params.pageSize));
     const suffix = query.toString() ? `?${query.toString()}` : '';
@@ -269,6 +282,7 @@ export const centerfoldApi = {
     section?: LibrarySection | null;
     source?: string | null;
     mediaType?: MediaTypeFilter;
+    clipMaxDurationSec?: number;
     favoritesOnly?: boolean;
     tag?: string | null;
     q?: string | null;
@@ -281,7 +295,10 @@ export const centerfoldApi = {
     if (params?.personId !== undefined) query.set('person_id', String(params.personId));
     if (params?.section) query.set('library_section', params.section);
     if (params?.source && params.source !== 'All') query.set('source', params.source);
-    if (params?.mediaType && params?.mediaType !== 'all') query.set('media_type', params.mediaType);
+    if (params?.mediaType && params.mediaType !== 'all') query.set('media_type', params.mediaType);
+    if (params?.clipMaxDurationSec) {
+      query.set('clip_max_duration_sec', String(params.clipMaxDurationSec));
+    }
     if (params?.favoritesOnly) query.set('favorites_only', 'true');
     if (params?.tag) query.set('tag', params.tag);
     if (params?.q) query.set('q', params.q);

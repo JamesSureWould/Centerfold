@@ -517,6 +517,79 @@ class SchedulerAndTagsHubTests(unittest.TestCase):
         self.assertEqual(job["payload"]["source_override"], "instagram")
         self.assertEqual(len(self.schedules_repo.list_schedules(person_id=person["id"])), 4)
 
+    def test_clip_duration_preferences_and_videos_classification(self) -> None:
+        from app.services.preferences import PreferencesStore
+
+        # 1. PreferencesStore defaults, persistence, and clamping (5..3600)
+        prefs_path = self.config_dir / "preferences.json"
+        store = PreferencesStore(prefs_path)
+        self.assertEqual(store.get_clip_max_duration_sec(), 60)
+
+        updated = store.update(clip_max_duration_sec=180)
+        self.assertEqual(updated["clip_max_duration_sec"], 180)
+        reloaded = PreferencesStore(prefs_path)
+        self.assertEqual(reloaded.get_clip_max_duration_sec(), 180)
+
+        self.assertEqual(store.update(clip_max_duration_sec=1)["clip_max_duration_sec"], 5)
+        self.assertEqual(store.update(clip_max_duration_sec=99999)["clip_max_duration_sec"], 3600)
+
+        # 2. Seed a person with 1 photo, 1 gif, 1 short video (25s), 1 mid video (90s), 1 long video (600s)
+        person = self.people_repo.create_person(display_name="Mia Test", is_followed=True)
+        rows = [
+            ("image", "photo_01.jpg", "image/jpeg", None, "sha1"),
+            ("gif", "loop_01.gif", "image/gif", 4.0, "sha2"),
+            ("video", "clip_25s.mp4", "video/mp4", 25.0, "sha3"),
+            ("video", "mid_90s.mp4", "video/mp4", 90.0, "sha4"),
+            ("video", "feature_10m.mp4", "video/mp4", 600.0, "sha5"),
+        ]
+        with self.db.transaction() as conn:
+            for media_type, fname, mime, dur, sha in rows:
+                conn.execute(
+                    """
+                    INSERT INTO media_items (
+                        library_section, person_id, media_type, relative_path, filename,
+                        sha256, file_size, mime_type, duration_sec
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        "people",
+                        person["id"],
+                        media_type,
+                        f"People/Mia Test/_General/{fname}",
+                        fname,
+                        sha.ljust(64, "0"),
+                        1024,
+                        mime,
+                        dur,
+                    ),
+                )
+
+        # At 60s cutoff: 1 photo, 2 clips (gif + 25s), 2 videos (90s + 600s)
+        hydrated_60 = self.people_repo.get_person(person["id"], clip_max_duration_sec=60)
+        self.assertEqual(hydrated_60["media_counts"], {"total": 5, "photos": 1, "clips": 2, "videos": 2})
+
+        photos_60 = self.media_repo.list_media_paginated(
+            person_id=person["id"], media_type="photos", clip_max_duration_sec=60
+        )
+        clips_60 = self.media_repo.list_media_paginated(
+            person_id=person["id"], media_type="clips", clip_max_duration_sec=60
+        )
+        videos_60 = self.media_repo.list_media_paginated(
+            person_id=person["id"], media_type="videos", clip_max_duration_sec=60
+        )
+        self.assertEqual([i["filename"] for i in photos_60["items"]], ["photo_01.jpg"])
+        self.assertEqual({i["filename"] for i in clips_60["items"]}, {"loop_01.gif", "clip_25s.mp4"})
+        self.assertEqual({i["filename"] for i in videos_60["items"]}, {"mid_90s.mp4", "feature_10m.mp4"})
+
+        # At 120s cutoff: 90s shifts from Videos into Clips -> 1 photo, 3 clips, 1 video
+        hydrated_120 = self.people_repo.get_person(person["id"], clip_max_duration_sec=120)
+        self.assertEqual(hydrated_120["media_counts"], {"total": 5, "photos": 1, "clips": 3, "videos": 1})
+        videos_120 = self.media_repo.list_media_paginated(
+            person_id=person["id"], media_type="videos", clip_max_duration_sec=120
+        )
+        self.assertEqual([i["filename"] for i in videos_120["items"]], ["feature_10m.mp4"])
+
 
 if __name__ == "__main__":
     unittest.main()
+

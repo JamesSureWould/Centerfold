@@ -343,9 +343,11 @@ export function DownloadsView({
                 const maxItemsApplied =
                   typeof result.max_items_applied === 'number'
                     ? result.max_items_applied
-                    : typeof payload.max_items_override === 'number'
-                      ? payload.max_items_override
-                      : null;
+                    : typeof job.max_items === 'number'
+                      ? job.max_items
+                      : typeof payload.max_items_override === 'number'
+                        ? payload.max_items_override
+                        : null;
 
                 const imported = typeof result.imported === 'number' ? result.imported : 0;
                 const duplicates =
@@ -386,9 +388,14 @@ export function DownloadsView({
                           {profileSlug && (
                             <>
                               <span className="text-zinc-700">·</span>
-                              <span className="font-mono text-zinc-400">
-                                profile:{profileSlug}
-                                {maxItemsApplied != null ? ` (cap ${maxItemsApplied})` : ''}
+                              <span className="font-mono text-zinc-400">profile:{profileSlug}</span>
+                            </>
+                          )}
+                          {maxItemsApplied != null && (
+                            <>
+                              <span className="text-zinc-700">·</span>
+                              <span className="font-mono tabular-nums text-zinc-400">
+                                max {maxItemsApplied}
                               </span>
                             </>
                           )}

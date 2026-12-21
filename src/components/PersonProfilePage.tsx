@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -10,7 +10,6 @@ import {
   Film,
   Heart,
   Loader2,
-  Play,
   Radar,
   Search,
   SlidersHorizontal,
@@ -45,6 +44,7 @@ interface PersonProfilePageProps {
   mediaTotalPages: number;
   selectedSource: string;
   mediaType: MediaTypeFilter;
+  clipMaxDurationSec: number;
   loading: boolean;
   stashScenes: StashPersonScenesResponse | null;
   stashLoading: boolean;
@@ -75,7 +75,6 @@ interface PersonProfilePageProps {
 }
 
 const STASH_TAB_KEY = '__stash_scenes__';
-const DOWNLOAD_SOURCES_TAB_KEY = '__download_sources__';
 
 function isSafeHttpUrl(raw: string | null | undefined): raw is string {
   if (!raw) return false;
@@ -94,6 +93,10 @@ function formatDuration(sec: number | null | undefined): string {
   return `${minutes}:${String(seconds).padStart(2, '0')}`;
 }
 
+function isShortStashScene(scene: StashScene, clipMaxDurationSec: number): boolean {
+  return scene.duration_sec !== null && scene.duration_sec < clipMaxDurationSec;
+}
+
 export function PersonProfilePage({
   person,
   sources,
@@ -103,6 +106,7 @@ export function PersonProfilePage({
   mediaTotalPages,
   selectedSource,
   mediaType,
+  clipMaxDurationSec,
   loading,
   stashScenes,
   stashLoading,
@@ -130,35 +134,75 @@ export function PersonProfilePage({
 }: PersonProfilePageProps) {
   const [imgError, setImgError] = useState(false);
   const [activeScene, setActiveScene] = useState<StashScene | null>(null);
+  const [downloadDrawerOpen, setDownloadDrawerOpen] = useState(false);
   const [whisparrBusy, setWhisparrBusy] = useState<'monitor' | 'search' | null>(null);
   const [whisparrNotice, setWhisparrNotice] = useState<{ ok: boolean; text: string } | null>(null);
 
   useEffect(() => {
     setImgError(false);
     setActiveScene(null);
+    setDownloadDrawerOpen(false);
     setWhisparrNotice(null);
   }, [person.id]);
 
-  // Close inline Stash scene player on Esc
+  // Close inline Stash scene player or Download Sources drawer on Esc
   useEffect(() => {
-    if (!activeScene) return;
+    if (!activeScene && !downloadDrawerOpen) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setActiveScene(null);
+      if (e.key !== 'Escape') return;
+      if (activeScene) {
+        setActiveScene(null);
+      } else if (downloadDrawerOpen) {
+        setDownloadDrawerOpen(false);
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [activeScene]);
+  }, [activeScene, downloadDrawerOpen]);
 
   const portraitSrc = person.avatar_thumb_url || person.preview_portrait_url || null;
-  const isStashTabActive = selectedSource === STASH_TAB_KEY;
-  const isDownloadSourcesTabActive = selectedSource === DOWNLOAD_SOURCES_TAB_KEY;
-  const showStashTab = Boolean(stashScenes?.matched);
+  const isStashSourceActive = selectedSource === STASH_TAB_KEY;
+  const hasMatchedStashScenes = Boolean(stashScenes?.matched && stashScenes.total > 0);
   const showWhisparrBar = Boolean(
     whisparrStatus && whisparrStatus.enabled && whisparrStatus.configured,
   );
   const stashTotalPages = stashScenes
     ? Math.max(1, Math.ceil(stashScenes.total / Math.max(1, stashScenes.per_page)))
     : 1;
+
+  // Combine local media and matched Stash scenes inside one unified feed
+  const visibleLocalItems = isStashSourceActive ? [] : mediaItems;
+
+  const visibleStashScenes = useMemo(() => {
+    if (!stashScenes?.matched || stashScenes.scenes.length === 0) return [];
+    if (selectedSource !== 'All' && !isStashSourceActive) return [];
+    if (mediaType === 'photos') return [];
+    if (mediaType === 'clips') {
+      return stashScenes.scenes.filter((scene) => isShortStashScene(scene, clipMaxDurationSec));
+    }
+    if (mediaType === 'videos') {
+      return stashScenes.scenes.filter((scene) => !isShortStashScene(scene, clipMaxDurationSec));
+    }
+    return stashScenes.scenes;
+  }, [stashScenes, selectedSource, isStashSourceActive, mediaType, clipMaxDurationSec]);
+
+  // Combined photo / clip / video totals for header stats
+  const stashShortCount = useMemo(() => {
+    if (!stashScenes?.matched) return 0;
+    return stashScenes.scenes.filter((scene) => isShortStashScene(scene, clipMaxDurationSec)).length;
+  }, [stashScenes, clipMaxDurationSec]);
+
+  const stashVideoCount = useMemo(() => {
+    if (!stashScenes?.matched) return 0;
+    return Math.max(0, stashScenes.total - stashShortCount);
+  }, [stashScenes, stashShortCount]);
+
+  const combinedTotal = person.media_counts.total + (stashScenes?.matched ? stashScenes.total : 0);
+  const combinedClips = person.media_counts.clips + stashShortCount;
+  const combinedVideos = (person.media_counts.videos ?? 0) + stashVideoCount;
+
+  const isFeedLoading =
+    (loading && !isStashSourceActive) || (stashLoading && isStashSourceActive);
 
   const handleWhisparrMonitor = async () => {
     setWhisparrBusy('monitor');
@@ -243,12 +287,13 @@ export function PersonProfilePage({
                   )}
                   <span aria-hidden="true">·</span>
                   <span className="font-mono tabular-nums">
-                    {person.media_counts.photos} photos / {person.media_counts.clips} clips
+                    {person.media_counts.photos} photos · {combinedClips} clips · {combinedVideos}{' '}
+                    videos
                   </span>
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => void onToggleFollow(person)}
@@ -282,6 +327,18 @@ export function PersonProfilePage({
                   aria-label={person.is_favorite ? 'Unfavorite subject' : 'Favorite subject'}
                 >
                   <Heart className={`h-4 w-4 ${person.is_favorite ? 'fill-current' : ''}`} />
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDownloadDrawerOpen(true)}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-800 px-3.5 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-900 hover:text-white"
+                >
+                  <Download className="h-3.5 w-3.5 text-rose-500" />
+                  Download Sources
+                  <span className="font-mono tabular-nums text-zinc-500">
+                    {downloadSources.length}
+                  </span>
                 </button>
 
                 <button
@@ -440,8 +497,8 @@ export function PersonProfilePage({
         </div>
       </section>
 
-      {/* Source Filter Tabs + Local Scenes (Stash) Tab + Photos/Clips Toggle */}
-      <section className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+      {/* Source Filter Bar + Photos / Clips / Videos Filter & Adjustable Clip Threshold */}
+      <section className="flex flex-col justify-between gap-4 lg:flex-row lg:items-center">
         <div className="flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800/80 bg-[#121215] p-1">
           <button
             type="button"
@@ -450,8 +507,9 @@ export function PersonProfilePage({
               selectedSource === 'All' ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >
-            All <span className="ml-1 font-mono tabular-nums text-zinc-500">{person.media_counts.total}</span>
+            All <span className="ml-1 font-mono tabular-nums text-zinc-500">{combinedTotal}</span>
           </button>
+
           {sources.map((src) => (
             <button
               key={src.name}
@@ -467,265 +525,50 @@ export function PersonProfilePage({
             </button>
           ))}
 
-          <button
-            type="button"
-            onClick={() => onSelectSource(DOWNLOAD_SOURCES_TAB_KEY)}
-            className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-              isDownloadSourcesTabActive
-                ? 'bg-zinc-800 text-white'
-                : 'text-zinc-300 hover:bg-zinc-900 hover:text-white'
-            }`}
-          >
-            <Download className="h-3.5 w-3.5 text-rose-500" />
-            Download Sources
-            <span className="ml-0.5 font-mono tabular-nums text-zinc-400">
-              {downloadSources.length}
-            </span>
-          </button>
-
-          {showStashTab && stashScenes && (
+          {hasMatchedStashScenes && stashScenes && (
             <button
               type="button"
               onClick={() => onSelectSource(STASH_TAB_KEY)}
               className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                isStashTabActive
-                  ? 'bg-rose-600 text-white'
-                  : 'text-rose-300 hover:bg-rose-950/40 hover:text-rose-200'
+                isStashSourceActive
+                  ? 'bg-zinc-800 text-white'
+                  : 'text-zinc-400 hover:text-zinc-200'
               }`}
             >
-              <Film className="h-3.5 w-3.5" />
-              Local Scenes (Stash)
-              <span
-                className={`ml-0.5 font-mono tabular-nums ${
-                  isStashTabActive ? 'text-rose-100' : 'text-rose-400/80'
-                }`}
-              >
+              <Film className="h-3.5 w-3.5 text-rose-500" />
+              Stash
+              <span className="ml-0.5 font-mono tabular-nums text-zinc-500">
                 {stashScenes.total}
               </span>
             </button>
           )}
         </div>
 
-        {!isStashTabActive && !isDownloadSourcesTabActive && (
-          <div className="flex items-center gap-1 self-start rounded-lg border border-zinc-800/80 bg-[#121215] p-1 sm:self-auto">
-            {(
-              [
-                { id: 'all', label: 'All' },
-                { id: 'photos', label: 'Photos' },
-                { id: 'clips', label: 'Clips' },
-              ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => onSelectMediaType(tab.id)}
-                className={`whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                  mediaType === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
-          </div>
-        )}
+        <div className="flex items-center gap-1 self-start rounded-lg border border-zinc-800/80 bg-[#121215] p-1 lg:self-auto">
+          {(
+            [
+              { id: 'all', label: 'All' },
+              { id: 'photos', label: 'Photos' },
+              { id: 'clips', label: 'Clips' },
+              { id: 'videos', label: 'Videos' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => onSelectMediaType(tab.id)}
+              className={`whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
+                mediaType === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
       </section>
 
-      {/* Content Area: Download Sources OR Local Scenes (Stash) OR Local Media Masonry Grid */}
-      {isDownloadSourcesTabActive ? (
-        <PersonDownloadSourcesSection
-          person={person}
-          schedules={downloadSources}
-          profiles={downloadProfiles}
-          onRunNow={onRunDownloadSource}
-          onUpdate={onUpdateDownloadSource}
-          onCreate={onCreateDownloadSource}
-          onDelete={onDeleteDownloadSource}
-          onSyncFromLinks={onSyncDownloadSources}
-          onManageIdentity={onManageIdentity}
-        />
-      ) : isStashTabActive && stashScenes ? (
-        <div className="space-y-6">
-          <div className="flex flex-wrap items-center justify-between gap-3 text-xs text-zinc-400">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-zinc-200">
-                Matched in Stash as {stashScenes.stash_performer_name}
-              </span>
-              {stashScenes.match_method && (
-                <span className="font-mono text-[11px] text-zinc-500">
-                  (via {stashScenes.match_method})
-                </span>
-              )}
-              {stashScenes.stash_id_cached && (
-                <span className="rounded-md border border-emerald-500/30 bg-emerald-950/30 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
-                  Cached stash_id:{stashScenes.stash_performer_id}
-                </span>
-              )}
-            </div>
-            {isSafeHttpUrl(stashScenes.stash_performer_url) && (
-              <a
-                href={stashScenes.stash_performer_url}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex items-center gap-1.5 text-rose-400 hover:text-rose-300"
-              >
-                Open Performer in Stash
-                <ExternalLink className="h-3.5 w-3.5" />
-              </a>
-            )}
-          </div>
-
-          {stashLoading ? (
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {[1, 2, 3].map((n) => (
-                <div
-                  key={n}
-                  className="aspect-video animate-pulse rounded-xl border border-zinc-800 bg-[#121215]"
-                />
-              ))}
-            </div>
-          ) : stashScenes.scenes.length === 0 ? (
-            <div className="rounded-xl border border-zinc-800/80 bg-[#121215] px-6 py-12 text-center">
-              <p className="font-editorial text-xl text-white">No Stash scenes indexed yet</p>
-              <p className="mt-2 text-sm text-zinc-400">
-                {stashScenes.stash_performer_name} is linked to Stash (ID #{stashScenes.stash_performer_id}),
-                but has no local scenes currently attached in Stash.
-              </p>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3">
-              {stashScenes.scenes.map((scene) => (
-                <article
-                  key={scene.id}
-                  className="group flex flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#121215] transition-colors hover:border-zinc-700"
-                >
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => setActiveScene(scene)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        setActiveScene(scene);
-                      }
-                    }}
-                    className="relative aspect-video w-full cursor-pointer overflow-hidden bg-zinc-950"
-                  >
-                    {scene.screenshot_url ? (
-                      <img
-                        src={scene.screenshot_url}
-                        alt={scene.title}
-                        loading="lazy"
-                        className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
-                      />
-                    ) : (
-                      <div className="flex h-full w-full items-center justify-center bg-zinc-900 text-zinc-600">
-                        <Film className="h-8 w-8" />
-                      </div>
-                    )}
-
-                    <div className="absolute inset-0 flex items-center justify-center bg-black/25 opacity-0 transition-opacity group-hover:opacity-100">
-                      <span className="inline-flex h-12 w-12 items-center justify-center rounded-full bg-rose-600/90 text-white shadow-lg">
-                        <Play className="ml-0.5 h-5 w-5 fill-current" />
-                      </span>
-                    </div>
-
-                    <div className="pointer-events-none absolute inset-x-3 top-3 flex items-center justify-between gap-2">
-                      {scene.resolution ? (
-                        <span className="rounded bg-black/75 px-2 py-0.5 font-mono text-[11px] font-medium text-zinc-100 backdrop-blur-sm">
-                          {scene.resolution}
-                        </span>
-                      ) : (
-                        <span />
-                      )}
-                      {scene.duration_sec ? (
-                        <span className="rounded bg-black/75 px-2 py-0.5 font-mono text-[11px] tabular-nums text-zinc-100 backdrop-blur-sm">
-                          {formatDuration(scene.duration_sec)}
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-
-                  <div className="flex flex-1 flex-col justify-between gap-4 p-4">
-                    <div>
-                      <h3 className="line-clamp-2 text-sm font-semibold text-white">{scene.title}</h3>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-                        {scene.studio_name && (
-                          <span className="font-medium text-zinc-300">{scene.studio_name}</span>
-                        )}
-                        {scene.studio_name && scene.date && <span aria-hidden="true">·</span>}
-                        {scene.date && <span className="font-mono tabular-nums">{scene.date}</span>}
-                      </div>
-                      {scene.tags.length > 0 && (
-                        <div className="mt-2.5 flex flex-wrap gap-1.5">
-                          {scene.tags.slice(0, 4).map((tag) => (
-                            <span
-                              key={tag}
-                              className="rounded border border-zinc-800 bg-[#09090B] px-1.5 py-0.5 text-[11px] text-zinc-400"
-                            >
-                              {tag}
-                            </span>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-2 border-t border-zinc-800/70 pt-3">
-                      <button
-                        type="button"
-                        onClick={() => setActiveScene(scene)}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-xs font-medium text-white transition-colors hover:bg-rose-500"
-                      >
-                        <Play className="h-3.5 w-3.5 fill-current" />
-                        Play Scene
-                      </button>
-
-                      {isSafeHttpUrl(scene.stash_url) && (
-                        <a
-                          href={scene.stash_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-xs text-zinc-400 hover:text-zinc-100"
-                        >
-                          Open in Stash
-                          <ExternalLink className="h-3.5 w-3.5" />
-                        </a>
-                      )}
-                    </div>
-                  </div>
-                </article>
-              ))}
-            </div>
-          )}
-
-          {stashTotalPages > 1 && (
-            <div className="flex items-center justify-between border-t border-zinc-800/80 pt-5 text-xs text-zinc-400">
-              <span className="font-mono tabular-nums">
-                Stash page {stashScenes.page} of {stashTotalPages} ({stashScenes.total} scenes)
-              </span>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  disabled={stashScenes.page <= 1 || stashLoading}
-                  onClick={() => onStashPageChange(stashScenes.page - 1)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-3 py-1.5 text-zinc-200 hover:bg-zinc-900 disabled:opacity-40"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                  Previous
-                </button>
-                <button
-                  type="button"
-                  disabled={stashScenes.page >= stashTotalPages || stashLoading}
-                  onClick={() => onStashPageChange(stashScenes.page + 1)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-3 py-1.5 text-zinc-200 hover:bg-zinc-900 disabled:opacity-40"
-                >
-                  Next
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      ) : loading ? (
+      {/* Unified Masonry Feed (Local Photos, Clips, Videos + Matched Stash Scenes) */}
+      {isFeedLoading ? (
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
           {[1, 2, 3, 4].map((n) => (
             <div key={n} className="aspect-[3/4] animate-pulse rounded-2xl border border-zinc-800 bg-[#121215]" />
@@ -733,21 +576,27 @@ export function PersonProfilePage({
         </div>
       ) : (
         <MasonryGrid
-          items={mediaItems}
+          items={visibleLocalItems}
+          stashScenes={visibleStashScenes}
           onOpenLightbox={onOpenLightbox}
+          onOpenStashScene={setActiveScene}
           onToggleFavorite={onToggleFavoriteMedia}
           emptyTitle="No matching media for this filter"
           emptyMessage={`No ${mediaType === 'all' ? 'items' : mediaType} found in ${
-            selectedSource === 'All' ? person.display_name : `${person.display_name} / ${selectedSource}`
+            selectedSource === 'All'
+              ? person.display_name
+              : isStashSourceActive
+                ? `${person.display_name} / Stash`
+                : `${person.display_name} / ${selectedSource}`
           }.`}
         />
       )}
 
       {/* Local Media Pagination */}
-      {!isStashTabActive && mediaTotalPages > 1 && (
+      {!isStashSourceActive && mediaTotalPages > 1 && (
         <div className="flex items-center justify-between border-t border-zinc-800/80 pt-6 text-xs text-zinc-400">
           <span className="font-mono tabular-nums">
-            Showing page {mediaPage} of {mediaTotalPages} ({mediaTotal} total)
+            Local library page {mediaPage} of {mediaTotalPages} ({mediaTotal} items)
           </span>
           <div className="flex items-center gap-2">
             <button
@@ -769,6 +618,89 @@ export function PersonProfilePage({
               <ChevronRight className="h-3.5 w-3.5" />
             </button>
           </div>
+        </div>
+      )}
+
+      {/* Stash Scenes Pagination (when matched performer spans multiple pages) */}
+      {(selectedSource === 'All' || isStashSourceActive) &&
+        mediaType !== 'photos' &&
+        stashScenes?.matched &&
+        stashTotalPages > 1 && (
+          <div className="flex items-center justify-between border-t border-zinc-800/80 pt-5 text-xs text-zinc-400">
+            <span className="font-mono tabular-nums">
+              Stash scenes page {stashScenes.page} of {stashTotalPages} ({stashScenes.total} scenes)
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={stashScenes.page <= 1 || stashLoading}
+                onClick={() => onStashPageChange(stashScenes.page - 1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-3 py-1.5 text-zinc-200 hover:bg-zinc-900 disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+                Previous
+              </button>
+              <button
+                type="button"
+                disabled={stashScenes.page >= stashTotalPages || stashLoading}
+                onClick={() => onStashPageChange(stashScenes.page + 1)}
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-3 py-1.5 text-zinc-200 hover:bg-zinc-900 disabled:opacity-40"
+              >
+                Next
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          </div>
+        )}
+
+      {/* Download Sources Slide-Over Drawer */}
+      {downloadDrawerOpen && (
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/75 backdrop-blur-xs"
+          onClick={() => setDownloadDrawerOpen(false)}
+        >
+          <aside
+            role="dialog"
+            aria-label={`Download sources for ${person.display_name}`}
+            onClick={(e) => e.stopPropagation()}
+            className="flex h-full w-full max-w-2xl flex-col border-l border-zinc-800 bg-[#0E0E11] shadow-2xl"
+          >
+            <div className="flex items-center justify-between gap-4 border-b border-zinc-800 px-6 py-4">
+              <div>
+                <h2 className="font-editorial text-xl font-semibold text-white">
+                  {person.display_name} · Download Sources
+                </h2>
+                <p className="mt-0.5 text-xs text-zinc-400">
+                  Auto-detected social accounts, linked galleries, and recurring fetch schedules.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDownloadDrawerOpen(false)}
+                aria-label="Close download sources drawer"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto px-6 py-6">
+              <PersonDownloadSourcesSection
+                person={person}
+                schedules={downloadSources}
+                profiles={downloadProfiles}
+                onRunNow={onRunDownloadSource}
+                onUpdate={onUpdateDownloadSource}
+                onCreate={onCreateDownloadSource}
+                onDelete={onDeleteDownloadSource}
+                onSyncFromLinks={onSyncDownloadSources}
+                onManageIdentity={(p) => {
+                  setDownloadDrawerOpen(false);
+                  onManageIdentity(p);
+                }}
+              />
+            </div>
+          </aside>
         </div>
       )}
 

@@ -104,6 +104,7 @@ export function FeedView({
                 { id: 'all', label: 'All' },
                 { id: 'photos', label: 'Photos' },
                 { id: 'clips', label: 'Clips' },
+                { id: 'videos', label: 'Videos' },
               ] as const
             ).map((tab) => (
               <button

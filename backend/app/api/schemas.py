@@ -39,6 +39,7 @@ class MediaCountsOut(BaseModel):
     total: int = 0
     photos: int = 0
     clips: int = 0
+    videos: int = 0
 
 
 class PersonCreate(BaseModel):
@@ -205,6 +206,7 @@ class DownloadBatchCreate(BaseModel):
     source_override: str | None = Field(default=None, max_length=160)
     tool: Literal["auto", "gallery-dl", "yt-dlp"] = "auto"
     max_attempts: int | None = Field(default=None, ge=1, le=5)
+    max_items: int | None = Field(default=None, ge=0, le=10000)
     sync: bool = False
 
 
@@ -258,6 +260,7 @@ class JobOut(BaseModel):
     progress_total: int = 0
     attempt_count: int = 0
     max_attempts: int = 3
+    max_items: int | None = None
     next_retry_at: str | None = None
     target_domain: str | None = None
     error_message: str | None = None
@@ -709,5 +712,15 @@ class TagsSyncOut(BaseModel):
     total_updated: int = 0
     total_links_added: int = 0
     results: list[TagSyncSourceResultOut] = Field(default_factory=list)
+
+
+class LibraryPreferencesUpdate(BaseModel):
+    clip_max_duration_sec: int = Field(..., ge=5, le=3600)
+
+
+class LibraryPreferencesOut(BaseModel):
+    clip_max_duration_sec: int = 60
+    updated_at: str | None = None
+
 
 
