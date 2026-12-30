@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import re
 import shutil
@@ -12,9 +13,17 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Literal
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
+from urllib.request import Request as UrlRequest, urlopen
 
-from app.storage import StorageManager
+try:
+    import httpx
+except ImportError:  # pragma: no cover - httpx is always installed in Docker runtime
+    httpx = None  # type: ignore[assignment]
+
+from app.providers._http import BROWSER_HTML_USER_AGENT, load_cookie_header
+from app.providers.babepedia import extract_profile_gallery_urls
+from app.storage import StorageManager, safe_resolve, sanitize_filename
 
 logger = logging.getLogger("centerfold.downloader")
 
@@ -187,6 +196,30 @@ def detect_tool(url: str, preferred: ToolChoice = "auto") -> ResolvedTool:
     return "gallery-dl"
 
 
+def is_babepedia_profile_url(url: str) -> bool:
+    """Return True when url targets a Babepedia model profile page (/babe/<Slug>)."""
+    try:
+        clean_url, host = validate_download_url(url)
+    except InvalidDownloadUrlError:
+        return False
+    clean_host = host.lower().removeprefix("www.")
+    if clean_host != "babepedia.com":
+        return False
+    parsed = urlparse(clean_url)
+    path_parts = [p for p in parsed.path.split("/") if p]
+    return len(path_parts) >= 2 and path_parts[0].lower() == "babe"
+
+
+_BABEPEDIA_CONTENT_TYPE_EXT = {
+    "image/jpeg": ".jpg",
+    "image/jpg": ".jpg",
+    "image/png": ".png",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+    "image/avif": ".avif",
+}
+
+
 @dataclass(slots=True)
 class DownloadRunOutcome:
     tool: ResolvedTool
@@ -202,7 +235,7 @@ class DownloadRunOutcome:
 
 
 class DownloadRunner:
-    """Executes gallery-dl or yt-dlp safely into /data/_Inbox/<job_id>/ with metadata sidecars enabled."""
+    """Executes gallery-dl, yt-dlp, or native Babepedia gallery downloads safely into /data/_Inbox/<job_id>/."""
 
     def __init__(
         self,
@@ -211,11 +244,15 @@ class DownloadRunner:
         cookies_path: Path,
         archives_dir: Path | None = None,
         timeout_sec: int = 1800,
+        html_fetcher: Callable[[str, dict[str, str]], tuple[str, str]] | None = None,
+        image_fetcher: Callable[[str, dict[str, str]], tuple[bytes, str]] | None = None,
     ) -> None:
         self.storage = storage
         self.cookies_path = cookies_path.resolve()
         self.archives_dir = (archives_dir or (storage.cache_dir / "archives")).resolve()
         self.timeout_sec = max(30, int(timeout_sec))
+        self._html_fetcher = html_fetcher
+        self._image_fetcher = image_fetcher
 
     def has_cookies(self) -> bool:
         return self.cookies_path.is_file() and self.cookies_path.stat().st_size > 0
@@ -350,6 +387,291 @@ class DownloadRunner:
         cmd.extend(["--", clean_url])
         return cmd, use_cookies
 
+    def _fetch_babepedia_html_sync(self, url: str, headers: dict[str, str]) -> tuple[str, str]:
+        if self._html_fetcher is not None:
+            return self._html_fetcher(url, headers)
+        max_bytes = 5 * 1024 * 1024
+        if httpx is not None:
+            with httpx.Client(timeout=25.0, follow_redirects=True) as client:
+                with client.stream("GET", url, headers=headers) as resp:
+                    resp.raise_for_status()
+                    chunks: list[bytes] = []
+                    total = 0
+                    for chunk in resp.iter_bytes(65536):
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise DownloadExecutionError("Babepedia HTML exceeded 5 MB safety limit.", retryable=False)
+                        chunks.append(chunk)
+                    encoding = resp.encoding or "utf-8"
+                    return b"".join(chunks).decode(encoding, errors="replace"), str(resp.url)
+        req = UrlRequest(url, headers=headers, method="GET")
+        with urlopen(req, timeout=25.0) as resp:  # noqa: S310 - babepedia URL allowlisted
+            raw = resp.read(max_bytes + 1)
+            if len(raw) > max_bytes:
+                raise DownloadExecutionError("Babepedia HTML exceeded 5 MB safety limit.", retryable=False)
+            return raw.decode("utf-8", errors="replace"), resp.geturl() or url
+
+    def _fetch_babepedia_image_sync(self, url: str, headers: dict[str, str]) -> tuple[bytes, str]:
+        if self._image_fetcher is not None:
+            return self._image_fetcher(url, headers)
+        max_bytes = 25 * 1024 * 1024
+        if httpx is not None:
+            with httpx.Client(timeout=25.0, follow_redirects=True) as client:
+                with client.stream("GET", url, headers=headers) as resp:
+                    resp.raise_for_status()
+                    ctype = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
+                    chunks: list[bytes] = []
+                    total = 0
+                    for chunk in resp.iter_bytes(65536):
+                        total += len(chunk)
+                        if total > max_bytes:
+                            raise ValueError("Image exceeded 25 MB safety limit.")
+                        chunks.append(chunk)
+                    return b"".join(chunks), ctype
+        req = UrlRequest(url, headers=headers, method="GET")
+        with urlopen(req, timeout=25.0) as resp:  # noqa: S310 - babepedia image URL allowlisted
+            ctype = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip().lower()
+            data = resp.read(max_bytes + 1)
+            if len(data) > max_bytes:
+                raise ValueError("Image exceeded 25 MB safety limit.")
+            return data, ctype
+
+    def _run_babepedia_native(
+        self,
+        *,
+        job_id: str,
+        clean_url: str,
+        profile: Any | None = None,
+        max_items_override: int | None = None,
+        unlimited: bool = False,
+        cancel_event: threading.Event | None = None,
+        log_callback: Callable[[str, str], None] | None = None,
+    ) -> DownloadRunOutcome:
+        """
+        Native Babepedia gallery downloader: fetches the profile page HTML, extracts all full-resolution
+        profile and user-uploaded gallery images, writes each photo + .json metadata sidecar directly
+        into /data/_Inbox/<job_id>/ so StagingPipeline deduplicates, thumbnails, and files them cleanly
+        into /data/People/<Name>/Babepedia/Photos/.
+        """
+        log_lines = 0
+
+        def _emit(msg: str, level: str = "INFO") -> None:
+            nonlocal log_lines
+            log_lines += 1
+            if log_callback:
+                log_callback(msg, level)
+
+        staging_dir = self.storage.resolve_inbox_job_dir(job_id)
+        effective_max_items = self._resolve_effective_max_items(
+            profile=profile,
+            max_items_override=max_items_override,
+            unlimited=unlimited,
+        )
+        use_archive = bool(getattr(profile, "use_archive", False)) if profile is not None else False
+        sleep_sec = float(getattr(profile, "sleep_request_sec", 0.35)) if profile is not None else 0.35
+        sleep_sec = max(0.0, min(sleep_sec, 3.0))
+        profile_slug = str(getattr(profile, "slug", "babepedia") or "babepedia")
+
+        cookie_hdr = load_cookie_header(self.cookies_path, clean_url)
+        used_cookies = bool(cookie_hdr)
+
+        html_headers: dict[str, str] = {
+            "User-Agent": BROWSER_HTML_USER_AGENT,
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://www.babepedia.com/",
+        }
+        if cookie_hdr:
+            html_headers["Cookie"] = cookie_hdr
+
+        limit_note = f", max_items={effective_max_items}" if effective_max_items is not None else ", max_items=unlimited"
+        _emit(
+            f"[babepedia] Fetching profile gallery {clean_url} into /data/_Inbox/{staging_dir.name}/ "
+            f"(cookies={'enabled' if used_cookies else 'none'}{limit_note}).",
+            "INFO",
+        )
+
+        try:
+            html, final_url = self._fetch_babepedia_html_sync(clean_url, html_headers)
+        except DownloadExecutionError:
+            raise
+        except Exception as exc:
+            raise DownloadExecutionError(
+                f"Failed to fetch Babepedia profile page: {exc}",
+                retryable=True,
+            ) from exc
+
+        if cancel_event is not None and cancel_event.is_set():
+            _emit("[babepedia] Cancelled after fetching profile page.", "WARNING")
+            raise DownloadCancelledError()
+
+        display_name, image_urls = extract_profile_gallery_urls(html, final_url=final_url)
+        if not image_urls:
+            if display_name:
+                _emit(f"[babepedia] Profile '{display_name}' had no downloadable gallery images.", "WARNING")
+                return DownloadRunOutcome(
+                    tool="gallery-dl",
+                    staging_dir=staging_dir,
+                    exit_code=0,
+                    used_cookies=used_cookies,
+                    log_lines=log_lines,
+                    profile_slug=profile_slug,
+                    max_items_applied=effective_max_items,
+                    reached_item_limit=False,
+                    downloaded_items=0,
+                    skipped_archived=0,
+                )
+            raise DownloadExecutionError(
+                "Babepedia page did not contain a recognizable model profile or gallery images.",
+                retryable=False,
+            )
+
+        _emit(
+            f"[babepedia] Found {len(image_urls)} gallery image(s) for {display_name or clean_url}.",
+            "INFO",
+        )
+
+        archive_file: Path | None = None
+        archived_urls: set[str] = set()
+        if use_archive:
+            archive_file = self._resolve_archive_file(f"{profile_slug}_babepedia", "yt-dlp")
+            if archive_file.is_file():
+                try:
+                    archived_urls = {
+                        ln.strip().lower()
+                        for ln in archive_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                        if ln.strip()
+                    }
+                except OSError:
+                    archived_urls = set()
+
+        img_headers: dict[str, str] = {
+            "User-Agent": BROWSER_HTML_USER_AGENT,
+            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": final_url or clean_url,
+        }
+        if cookie_hdr:
+            img_headers["Cookie"] = cookie_hdr
+
+        downloaded = 0
+        skipped_archived = 0
+        reached_limit = False
+        fetch_errors: list[str] = []
+        used_filenames: set[str] = set()
+        target_cap = effective_max_items if effective_max_items is not None else len(image_urls)
+
+        for idx, img_url in enumerate(image_urls, start=1):
+            if cancel_event is not None and cancel_event.is_set():
+                _emit("[babepedia] Cancelled by user.", "WARNING")
+                raise DownloadCancelledError()
+
+            norm_key = img_url.strip().lower()
+            if use_archive and norm_key in archived_urls:
+                skipped_archived += 1
+                continue
+
+            if effective_max_items is not None and downloaded >= effective_max_items:
+                reached_limit = True
+                break
+
+            try:
+                data, content_type = self._fetch_babepedia_image_sync(img_url, img_headers)
+            except Exception as exc:
+                msg = f"Skipped {img_url}: {exc}"
+                fetch_errors.append(msg)
+                _emit(f"[babepedia] {msg}", "WARNING")
+                continue
+
+            if not data or len(data) < 64:
+                fetch_errors.append(f"Empty image response for {img_url}")
+                continue
+            head_probe = data[:32].lstrip().lower()
+            if head_probe.startswith((b"<!doctype", b"<html", b"<head")):
+                fetch_errors.append(f"Non-image HTML returned for {img_url}")
+                _emit(f"[babepedia] Skipped non-image response for {img_url}", "WARNING")
+                continue
+
+            raw_name = unquote(urlparse(img_url).path.rsplit("/", 1)[-1]).strip()
+            if not raw_name or "." not in raw_name:
+                ext = _BABEPEDIA_CONTENT_TYPE_EXT.get(content_type, ".jpg")
+                raw_name = f"{display_name or 'Babepedia'}_{idx:03d}{ext}"
+            safe_name = sanitize_filename(raw_name) or f"babepedia_{idx:03d}.jpg"
+            stem, dot, suffix = safe_name.rpartition(".")
+            if not dot:
+                stem = safe_name
+                suffix = _BABEPEDIA_CONTENT_TYPE_EXT.get(content_type, ".jpg").lstrip(".")
+                safe_name = f"{stem}.{suffix}"
+            candidate_name = safe_name
+            counter = 2
+            while candidate_name.lower() in used_filenames or (staging_dir / candidate_name).exists():
+                candidate_name = f"{stem}_{counter}.{suffix}"
+                counter += 1
+            used_filenames.add(candidate_name.lower())
+
+            dest_file = safe_resolve(staging_dir, candidate_name)
+            dest_file.write_bytes(data)
+
+            sidecar = {
+                "extractor": "babepedia",
+                "category": "babepedia",
+                "source": "Babepedia",
+                "source_name": "Babepedia",
+                "person_name": display_name,
+                "title": f"{display_name} — Babepedia" if display_name else "Babepedia Gallery",
+                "url": img_url,
+                "source_url": clean_url,
+                "filename": candidate_name,
+            }
+            Path(f"{dest_file}.json").write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
+
+            if use_archive and archive_file is not None:
+                try:
+                    with archive_file.open("a", encoding="utf-8") as fh:
+                        fh.write(f"{img_url}\n")
+                    archived_urls.add(norm_key)
+                except OSError:
+                    pass
+
+            downloaded += 1
+            _emit(f"[babepedia] Downloaded {downloaded}/{target_cap}: {candidate_name}", "INFO")
+
+            if effective_max_items is not None and downloaded >= effective_max_items:
+                reached_limit = True
+                break
+
+            if sleep_sec > 0 and idx < len(image_urls):
+                if cancel_event is not None:
+                    if cancel_event.wait(timeout=sleep_sec):
+                        _emit("[babepedia] Cancelled by user.", "WARNING")
+                        raise DownloadCancelledError()
+                else:
+                    time.sleep(sleep_sec)
+
+        if downloaded == 0 and skipped_archived == 0 and fetch_errors:
+            raise DownloadExecutionError(
+                f"Babepedia gallery download failed: {fetch_errors[-1]}",
+                retryable=True,
+            )
+
+        skip_note = f"; skipped {skipped_archived} already-archived image(s)" if skipped_archived > 0 else ""
+        _emit(
+            f"[babepedia] Finished cleanly: downloaded {downloaded} image(s){skip_note}.",
+            "INFO",
+        )
+        return DownloadRunOutcome(
+            tool="gallery-dl",
+            staging_dir=staging_dir,
+            exit_code=0,
+            used_cookies=used_cookies,
+            log_lines=log_lines,
+            profile_slug=profile_slug,
+            max_items_applied=effective_max_items,
+            reached_item_limit=reached_limit,
+            downloaded_items=downloaded,
+            skipped_archived=skipped_archived,
+        )
+
     def run(
         self,
         *,
@@ -363,7 +685,7 @@ class DownloadRunner:
         log_callback: Callable[[str, str], None] | None = None,
     ) -> DownloadRunOutcome:
         """
-        Run gallery-dl or yt-dlp strictly inside /data/_Inbox/<job_id>/.
+        Run gallery-dl, yt-dlp, or native Babepedia downloader strictly inside /data/_Inbox/<job_id>/.
         Streams stdout/stderr lines live to log_callback(message, level).
         Treats yt-dlp exit code 101 ('Maximum download limit reached') as a clean success.
         Terminates the subprocess promptly if cancel_event is triggered while running.
@@ -375,6 +697,18 @@ class DownloadRunner:
         if cancel_event is not None and cancel_event.is_set():
             _emit("Download cancelled before process launch.", "WARNING")
             raise DownloadCancelledError()
+
+        clean_url, _ = validate_download_url(url)
+        if is_babepedia_profile_url(clean_url):
+            return self._run_babepedia_native(
+                job_id=job_id,
+                clean_url=clean_url,
+                profile=profile,
+                max_items_override=max_items_override,
+                unlimited=unlimited,
+                cancel_event=cancel_event,
+                log_callback=log_callback,
+            )
 
         binary = shutil.which(tool)
         if binary is None:

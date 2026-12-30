@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
+from http.cookiejar import MozillaCookieJar
+from pathlib import Path
 from typing import Any, Callable, Coroutine
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 from urllib.request import Request as UrlRequest, urlopen
 
 try:
@@ -125,18 +128,29 @@ async def request_html(
 async def fetch_image_bytes(
     url: str,
     *,
+    headers: dict[str, str] | None = None,
     max_bytes: int = 15 * 1024 * 1024,
     timeout: float = 20.0,
 ) -> tuple[bytes, str]:
-    """Download a portrait image over https:// with a strict byte ceiling."""
+    """Download an image over http(s) with a strict byte ceiling and optional custom headers."""
     if not url.lower().startswith(("https://", "http://")):
-        raise ValueError("Portrait URL must use http:// or https://.")
+        raise ValueError("Image URL must use http:// or https://.")
 
-    headers = {"User-Agent": USER_AGENT, "Accept": "image/*,*/*;q=0.8"}
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    default_ua = BROWSER_HTML_USER_AGENT if host.endswith("babepedia.com") else USER_AGENT
+    merged_headers: dict[str, str] = {
+        "User-Agent": default_ua,
+        "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+    }
+    if host.endswith("babepedia.com"):
+        merged_headers["Referer"] = "https://www.babepedia.com/"
+    if headers:
+        merged_headers.update(headers)
 
     if httpx is not None:
         async with httpx.AsyncClient(timeout=timeout, follow_redirects=True) as client:
-            async with client.stream("GET", url, headers=headers) as resp:
+            async with client.stream("GET", url, headers=merged_headers) as resp:
                 resp.raise_for_status()
                 content_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip().lower()
                 chunks: list[bytes] = []
@@ -144,17 +158,63 @@ async def fetch_image_bytes(
                 async for chunk in resp.aiter_bytes(65536):
                     total += len(chunk)
                     if total > max_bytes:
-                        raise ValueError("Portrait image exceeds 15 MB safety limit.")
+                        raise ValueError("Image exceeds safety size limit.")
                     chunks.append(chunk)
                 return b"".join(chunks), content_type
 
     def _sync_fetch() -> tuple[bytes, str]:
-        req = UrlRequest(url, headers=headers, method="GET")
+        req = UrlRequest(url, headers=merged_headers, method="GET")
         with urlopen(req, timeout=timeout) as resp:  # noqa: S310 - scheme validated above
             content_type = (resp.headers.get("Content-Type") or "image/jpeg").split(";")[0].strip().lower()
             data = resp.read(max_bytes + 1)
             if len(data) > max_bytes:
-                raise ValueError("Portrait image exceeds 15 MB safety limit.")
+                raise ValueError("Image exceeds safety size limit.")
             return data, content_type
 
     return await asyncio.to_thread(_sync_fetch)
+
+
+def load_cookie_header(cookies_path: Path | None, target_url: str) -> str | None:
+    """
+    Safely read a Netscape-format cookies.txt file and return a 'Cookie' HTTP header string
+    containing cookies matching target_url's domain and path. Returns None if file is absent,
+    empty, malformed, or has no matching cookies.
+    """
+    if cookies_path is None:
+        return None
+    try:
+        resolved = cookies_path.resolve()
+        if not resolved.is_file() or resolved.stat().st_size == 0:
+            return None
+        parsed = urlparse(target_url)
+        host = (parsed.hostname or "").lower()
+        req_path = parsed.path or "/"
+        is_https = parsed.scheme.lower() == "https"
+        if not host:
+            return None
+
+        jar = MozillaCookieJar()
+        jar.load(str(resolved), ignore_discard=True, ignore_expires=True)
+        now = time.time()
+        pairs: list[str] = []
+        seen_names: set[str] = set()
+        for cookie in jar:
+            if cookie.expires is not None and cookie.expires > 0 and cookie.expires < now:
+                continue
+            if cookie.secure and not is_https:
+                continue
+            c_domain = (cookie.domain or "").lstrip(".").lower()
+            if not c_domain:
+                continue
+            if host != c_domain and not host.endswith(f".{c_domain}"):
+                continue
+            c_path = cookie.path or "/"
+            if not req_path.startswith(c_path):
+                continue
+            if cookie.name and cookie.name not in seen_names:
+                seen_names.add(cookie.name)
+                pairs.append(f"{cookie.name}={cookie.value}")
+        return "; ".join(pairs) if pairs else None
+    except Exception:
+        return None
+

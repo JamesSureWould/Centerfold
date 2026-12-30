@@ -9,10 +9,17 @@ import logging
 import math
 import re
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import quote_plus
 
-from app.providers._http import AsyncRequestFn, request_json
+from app.providers._http import (
+    BROWSER_HTML_USER_AGENT,
+    AsyncRequestFn,
+    load_cookie_header,
+    request_html,
+    request_json,
+)
 from app.providers.base import (
     DiscoverFilters,
     ExternalIdRef,
@@ -252,10 +259,12 @@ class RedditVisualProvider(MetadataProvider):
         *,
         registry: ProviderRegistry | None = None,
         http_request: AsyncRequestFn | None = None,
+        cookies_path: Path | None = None,
     ) -> None:
         self.config_store = config_store
         self.registry = registry
         self._http_request = http_request
+        self._cookies_path = cookies_path.resolve() if cookies_path is not None else None
         # Lightweight TTL cache (name_lower -> (timestamp, resolved_result_or_None))
         self._resolve_cache: dict[str, tuple[float, ProviderSearchResult | None]] = {}
         # Remember recently fetched posts so get_profile(post_id) can construct a clean fallback
@@ -271,10 +280,40 @@ class RedditVisualProvider(MetadataProvider):
         subs = self._cfg().get("subreddits") or []
         return len(subs) > 0
 
+    def _build_reddit_headers(self, target_url: str, *, browser_ua: bool = False) -> dict[str, str]:
+        ua = (
+            BROWSER_HTML_USER_AGENT
+            if browser_ua
+            else "python:centerfold.media.archive:v0.5.0 (by /u/centerfold_selfhosted)"
+        )
+        headers: dict[str, str] = {
+            "User-Agent": ua,
+            "Accept": "application/json,text/plain,*/*",
+            "Accept-Language": "en-US,en;q=0.9",
+        }
+        cookie_hdr = load_cookie_header(self._cookies_path, target_url)
+        if cookie_hdr:
+            headers["Cookie"] = cookie_hdr
+        return headers
+
     async def _get(self, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if self._http_request is not None:
             return await self._http_request("GET", url, None, params, None)
-        return await request_json("GET", url, params=params)
+
+        primary_headers = self._build_reddit_headers(url, browser_ua=False)
+        try:
+            return await request_json("GET", url, headers=primary_headers, params=params)
+        except Exception as primary_exc:
+            if not url.startswith("https://www.reddit.com/"):
+                raise
+            # Reddit frequently blocks generic/datacenter requests to www.reddit.com/*.json (403/429).
+            # Retry cleanly via old.reddit.com with browser UA + cookies.txt if available.
+            old_url = url.replace("https://www.reddit.com/", "https://old.reddit.com/", 1)
+            fallback_headers = self._build_reddit_headers(old_url, browser_ua=True)
+            try:
+                return await request_json("GET", old_url, headers=fallback_headers, params=params)
+            except Exception:
+                raise primary_exc
 
     async def _resolve_candidate(self, candidate_name: str) -> ProviderSearchResult | None:
         if self.registry is None or not candidate_name:
@@ -513,12 +552,85 @@ class RedditVisualProvider(MetadataProvider):
                 f"https://www.reddit.com/r/{safe}/about.json",
                 params={"raw_json": 1},
             )
+            if isinstance(data, dict) and data.get("kind") == "t5":
+                payload = data.get("data")
+                if isinstance(payload, dict):
+                    return payload
+        except Exception:
+            if self._http_request is not None:
+                return None
+
+        # Live HTML fallback when Reddit blocks unauthenticated .json requests: verify r/<safe> exists on old.reddit.com
+        if self._http_request is not None:
+            return None
+        try:
+            html_url = f"https://old.reddit.com/r/{safe}/"
+            headers = self._build_reddit_headers(html_url, browser_ua=True)
+            headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+            body, final_url = await request_html(html_url, headers=headers, timeout=12.0)
+            lower_final = (final_url or "").lower()
+            if "/subreddits/search" in lower_final or f"/r/{safe.lower()}" not in lower_final:
+                return None
+            lower_body = body.lower()
+            if any(
+                marker in lower_body
+                for marker in (
+                    "page not found",
+                    "doesn't seem to be anything here",
+                    "this community has been banned",
+                    "is a private community",
+                    "community not found",
+                    "there are no communities",
+                )
+            ):
+                return None
+            # Check for canonical Reddit subreddit name or over18 interstitial for an existing subreddit
+            canonical_match = re.search(r'data-subreddit="([A-Za-z0-9_]{2,32})"', body)
+            title_match = re.search(r"<title>([^<]+)</title>", body, re.IGNORECASE)
+            subs_match = re.search(r'class="subscribers"[^>]*>.*?<span class="number">([\d,]+)</span>', body, re.DOTALL)
+            is_over18 = "over18" in lower_body or "you must be at least eighteen" in lower_body
+            if not canonical_match and not is_over18 and f"r/{safe.lower()}" not in lower_body:
+                return None
+            resolved_name = sanitize_subreddit_name(canonical_match.group(1)) if canonical_match else safe
+            if not resolved_name:
+                return None
+            subscribers = int(subs_match.group(1).replace(",", "")) if subs_match else 0
+            title = html.unescape(title_match.group(1)).strip() if title_match else f"r/{resolved_name}"
+            return {
+                "display_name": resolved_name,
+                "title": title,
+                "public_description": "",
+                "subscribers": subscribers,
+                "over18": is_over18,
+                "subreddit_type": "public",
+            }
         except Exception:
             return None
-        if not isinstance(data, dict) or data.get("kind") != "t5":
-            return None
-        payload = data.get("data")
-        return payload if isinstance(payload, dict) else None
+
+    async def _autocomplete_subreddits_raw(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return []
+        data = await self._get(
+            "https://www.reddit.com/api/subreddit_autocomplete_v2.json",
+            params={
+                "query": clean_q,
+                "include_over_18": "true",
+                "include_profiles": "false",
+                "limit": max(3, min(limit, 10)),
+                "raw_json": 1,
+            },
+        )
+        children = (data.get("data") or {}).get("children") or []
+        out: list[dict[str, Any]] = []
+        for child in children:
+            if not isinstance(child, dict):
+                continue
+            kind = child.get("kind")
+            sub_data = child.get("data")
+            if isinstance(sub_data, dict) and (kind in (None, "t5")):
+                out.append(sub_data)
+        return out
 
     async def _search_subreddits_raw(self, query: str, limit: int = 15) -> list[dict[str, Any]]:
         clean_q = (query or "").strip()
@@ -588,34 +700,49 @@ class RedditVisualProvider(MetadataProvider):
             if alias_compact and alias_compact not in probe_slugs and sanitize_subreddit_name(alias_compact):
                 probe_slugs.append(alias_compact)
 
-        # Query Reddit search + exact-slug probes concurrently
+        # Query Reddit autocomplete, subreddit search, and exact-slug probes with bounded concurrency
+        # to avoid tripping Reddit's burst rate limits.
+        sem = asyncio.Semaphore(2)
+
+        async def _guarded(coro: Any) -> Any:
+            async with sem:
+                return await coro
+
         search_queries = [clean_name]
         if clean_aliases and len(clean_aliases[0]) >= 4:
             search_queries.append(clean_aliases[0])
 
-        search_tasks = [self._search_subreddits_raw(q, limit=15) for q in search_queries]
-        probe_tasks = [self._probe_exact_subreddit(slug) for slug in probe_slugs[:3]]
+        autocomplete_tasks = [_guarded(self._autocomplete_subreddits_raw(clean_name, limit=10))]
+        search_tasks = [_guarded(self._search_subreddits_raw(q, limit=15)) for q in search_queries]
+        probe_tasks = [_guarded(self._probe_exact_subreddit(slug)) for slug in probe_slugs[:3]]
 
-        search_results = await asyncio.gather(*search_tasks, return_exceptions=True)
-        probe_results = await asyncio.gather(*probe_tasks, return_exceptions=True)
+        autocomplete_results, search_results, probe_results = await asyncio.gather(
+            asyncio.gather(*autocomplete_tasks, return_exceptions=True),
+            asyncio.gather(*search_tasks, return_exceptions=True),
+            asyncio.gather(*probe_tasks, return_exceptions=True),
+        )
 
         search_failed = False
-        for res in search_results:
+        for res in [*autocomplete_results, *search_results]:
             if isinstance(res, Exception):
                 search_failed = True
-                logger.warning("Reddit subreddit search failed for '%s': %s", clean_name, res)
+                logger.warning("Reddit subreddit lookup failed for '%s': %s", clean_name, res)
                 continue
             for sub_data in res:
                 safe = sanitize_subreddit_name(str(sub_data.get("display_name") or ""))
                 if safe:
-                    raw_subs.setdefault(safe.lower(), sub_data)
+                    existing = raw_subs.get(safe.lower())
+                    if existing is None or int(sub_data.get("subscribers") or 0) > int(existing.get("subscribers") or 0):
+                        raw_subs[safe.lower()] = sub_data
 
         for res in probe_results:
             if isinstance(res, Exception) or res is None:
                 continue
             safe = sanitize_subreddit_name(str(res.get("display_name") or ""))
             if safe:
-                raw_subs[safe.lower()] = res
+                existing = raw_subs.get(safe.lower())
+                if existing is None or int(res.get("subscribers") or 0) >= int(existing.get("subscribers") or 0):
+                    raw_subs[safe.lower()] = res
 
         if search_failed and not raw_subs:
             warnings.append("Reddit subreddit search was temporarily unavailable; search fallback is ready.")

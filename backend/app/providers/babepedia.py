@@ -614,15 +614,9 @@ def parse_profile_html(
         elif host == "en.wikipedia.org":
             _add_ext("wikipedia", _extract_handle(resolved, "wikipedia"), resolved)
 
-    # Secondary gallery portrait URLs from `#profselect a.img[href]`
-    gallery_previews: list[str] = []
-    for anchor in soup.select("#profselect a.img[href]"):
-        anchor_classes = set(anchor.get("class") or [])
-        if "noimg" in anchor_classes or "noimgnew" in anchor_classes:
-            continue
-        u = _normalize_url(str(anchor.get("href") or ""))
-        if u and u not in gallery_previews:
-            gallery_previews.append(u)
+    # Full gallery image URLs (primary portrait, alternate profile portraits, and user-uploaded galleries)
+    _, full_gallery_urls = extract_profile_gallery_urls(html, final_url=final_url, _soup=soup)
+    gallery_previews = full_gallery_urls[:12]
 
     # Rating & rank metadata (optional)
     rating_el = soup.select_one("#rating-boxes .rating-global strong")
@@ -633,6 +627,7 @@ def parse_profile_html(
         "info": info_fields,
         "outlinks": outlinks,
         "gallery_portraits": gallery_previews[:6],
+        "gallery_count": len(full_gallery_urls),
     }
     if rating_el is not None:
         raw_metadata["rating"] = rating_el.get_text(" ", strip=True)
@@ -686,6 +681,103 @@ def _is_excluded_thumbshot(node: Any, *, exclude_more_like: bool = True) -> bool
                 return True
         cur = getattr(cur, "parent", None)
     return False
+
+
+_BABEPEDIA_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".avif"})
+
+
+def _is_valid_babepedia_gallery_image(url: str) -> bool:
+    """Validate that an extracted gallery URL points to a full-resolution image hosted on babepedia.com."""
+    parsed = urlparse(url)
+    if parsed.scheme.lower() not in ("https", "http"):
+        return False
+    host = (parsed.hostname or "").lower()
+    if host != "babepedia.com" and not host.endswith(".babepedia.com"):
+        return False
+    path_lower = unquote(parsed.path).lower()
+    if not any(path_lower.endswith(ext) for ext in _BABEPEDIA_IMAGE_EXTS):
+        return False
+    # Exclude UI icons, banners, and low-res _thumb variants
+    if any(seg in path_lower for seg in ("/images/", "/icons/", "/flags/", "/logos/")):
+        return False
+    stem = path_lower.rsplit("/", 1)[-1].rsplit(".", 1)[0]
+    if "_thumb" in stem:
+        return False
+    return True
+
+
+def extract_profile_gallery_urls(
+    html: str,
+    *,
+    final_url: str | None = None,
+    _soup: Any = None,
+) -> tuple[str | None, list[str]]:
+    """
+    Extract (display_name, ordered_full_res_image_urls) from a Babepedia /babe/<Slug> HTML page.
+    Covers:
+      - Primary profile portrait (#profimg a.img[href])
+      - Alternate profile portraits (#profselect a.img[href])
+      - User-uploaded gallery photos (.gallery.useruploads2 a[href], .useruploads2 a[href], a[rel="gallery"][href])
+    Strictly excludes placeholder links (.noimg/.noimgnew), related models (#morelikethumbs),
+    recently viewed widgets, sidebar charts, and _thumb thumbnails.
+    """
+    soup = _soup if _soup is not None else _make_soup(html)
+    name_el = soup.select_one("h1#babename")
+    display_name = (
+        re.sub(r"\s+", " ", name_el.get_text(" ", strip=True)).strip()
+        if name_el is not None
+        else None
+    )
+    if display_name == "":
+        display_name = None
+
+    urls: list[str] = []
+    seen: set[str] = set()
+
+    def _add(raw_href: str | None, *, allow_thumb_fallback: bool = False) -> None:
+        normalized = _normalize_url(raw_href)
+        if not normalized:
+            return
+        if not allow_thumb_fallback and not _is_valid_babepedia_gallery_image(normalized):
+            return
+        if allow_thumb_fallback:
+            parsed = urlparse(normalized)
+            host = (parsed.hostname or "").lower()
+            if host != "babepedia.com" and not host.endswith(".babepedia.com"):
+                return
+        key = normalized.lower()
+        if key not in seen:
+            seen.add(key)
+            urls.append(normalized)
+
+    selectors = (
+        "#profimg a.img[href]",
+        "#profselect a.img[href]",
+        ".gallery.useruploads2 a[href]",
+        ".useruploads2 a[href]",
+        'a[rel="gallery"][href]',
+    )
+    for selector in selectors:
+        for anchor in soup.select(selector):
+            if _is_excluded_thumbshot(anchor, exclude_more_like=True):
+                continue
+            classes = {str(c).lower() for c in (anchor.get("class") or [])}
+            if "noimg" in classes or "noimgnew" in classes:
+                continue
+            _add(str(anchor.get("href") or ""))
+
+    if not urls:
+        og_img = soup.select_one('meta[property="og:image"][content]')
+        if og_img is not None:
+            _add(str(og_img.get("content") or ""), allow_thumb_fallback=True)
+        prof_thumb = soup.select_one("#profimg img.thumbnail")
+        if prof_thumb is not None:
+            _add(
+                str(prof_thumb.get("src") or prof_thumb.get("data-src") or ""),
+                allow_thumb_fallback=True,
+            )
+
+    return display_name, urls
 
 
 def _profile_to_search_result(profile: ProviderProfile) -> ProviderSearchResult:

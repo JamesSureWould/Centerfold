@@ -480,35 +480,130 @@ class DiscoveryService:
             if avatar_imported:
                 person = self.people_repo.get_person(int(person["id"]))
 
-        # Optionally queue initial downloads from linked social/source URLs (capped at 3)
+        # Resolve matching Babepedia profile URL so Follow automatically pulls Babepedia gallery
+        # in the background (using our native Babepedia downloader), even when followed via TMDB/StashDB/Reddit.
+        babepedia_pull_url: str | None = None
+        for ext in person.get("external_ids") or []:
+            if str(ext.get("provider") or "").lower() == "babepedia_slug":
+                candidate_babe = ext.get("url") or (
+                    f"https://www.babepedia.com/babe/{ext.get('external_id')}"
+                    if ext.get("external_id")
+                    else None
+                )
+                babepedia_pull_url = self._validate_babepedia_url(candidate_babe)
+                if babepedia_pull_url:
+                    break
+
+        if not babepedia_pull_url and self.worker is not None:
+            babe_provider = self.registry.get("babepedia")
+            if babe_provider is not None and babe_provider.is_enabled():
+                try:
+                    babe_hits = await asyncio.wait_for(
+                        babe_provider.search(str(person["display_name"]), limit=3),
+                        timeout=8.0,
+                    )
+                    target_norm = normalize_alias(str(person["display_name"]))
+                    alias_norms = {
+                        normalize_alias(str(a.get("alias") or ""))
+                        for a in (person.get("aliases") or [])
+                        if isinstance(a, dict) and a.get("alias")
+                    }
+                    for hit in babe_hits:
+                        hit_norm = normalize_alias(hit.display_name)
+                        if hit_norm == target_norm or (hit_norm and hit_norm in alias_norms):
+                            cand_url = self._validate_babepedia_url(
+                                hit.url or f"https://www.babepedia.com/babe/{hit.external_id}"
+                            )
+                            if cand_url:
+                                babepedia_pull_url = cand_url
+                                try:
+                                    person = self.people_repo.add_external_id(
+                                        int(person["id"]),
+                                        provider="babepedia_slug",
+                                        external_id=hit.external_id,
+                                        url=cand_url,
+                                    )
+                                except (DuplicateEntityError, ValueError):
+                                    pass
+                                break
+                except Exception as exc:
+                    logger.debug("Optional Babepedia lookup during follow failed for '%s': %s", person["display_name"], exc)
+
+        # Queue background Babepedia gallery pull + optional initial downloads from linked social/source URLs
         queued_jobs: list[dict[str, Any]] = []
+        if self.worker is not None and babepedia_pull_url:
+            babe_jobs = await self.worker.enqueue_downloads(
+                urls=[babepedia_pull_url],
+                person_id=int(person["id"]),
+                person_name=str(person["display_name"]),
+                source_override="Babepedia",
+                tool="gallery-dl",
+            )
+            queued_jobs.extend(babe_jobs)
+
         if queue_initial_downloads and self.worker is not None and profile.source_urls:
             valid_urls: list[str] = []
             for raw_url in profile.source_urls:
                 try:
                     clean_u, _ = validate_download_url(raw_url)
-                    if clean_u not in valid_urls:
+                    if clean_u != babepedia_pull_url and clean_u not in valid_urls:
                         valid_urls.append(clean_u)
                 except InvalidDownloadUrlError:
                     continue
                 if len(valid_urls) >= 3:
                     break
             if valid_urls:
-                queued_jobs = await self.worker.enqueue_downloads(
+                extra_jobs = await self.worker.enqueue_downloads(
                     urls=valid_urls,
                     person_id=int(person["id"]),
                     person_name=str(person["display_name"]),
                     tool="auto",
                 )
+                queued_jobs.extend(extra_jobs)
 
-        # Auto-populate ready-to-run download source tasks from detected handles and linked URLs
+        # Auto-discover matching Reddit subreddits (+ search fallback) and stage ready-to-run download sources
         auto_created_schedules: list[dict[str, Any]] = []
         if self.schedules_repo is not None:
+            combined_source_urls: list[str] = list(profile.source_urls)
+            reddit_provider = self.registry.get("reddit")
+            if reddit_provider is not None and hasattr(reddit_provider, "find_subreddits_for_person"):
+                person_aliases = [
+                    str(a.get("alias") or "").strip()
+                    for a in (person.get("aliases") or [])
+                    if isinstance(a, dict) and str(a.get("alias") or "").strip()
+                ]
+                try:
+                    reddit_match = await asyncio.wait_for(
+                        reddit_provider.find_subreddits_for_person(
+                            str(person["display_name"]),
+                            aliases=person_aliases,
+                            max_subreddits=3,
+                        ),
+                        timeout=12.0,
+                    )
+                    matched_subs = reddit_match.get("subreddits") or []
+                    chosen_subs = [s for s in matched_subs if s.get("recommended")] or matched_subs
+                    for sub in chosen_subs[:3]:
+                        sub_url = str(sub.get("url") or "").strip()
+                        if sub_url and sub_url not in combined_source_urls:
+                            combined_source_urls.append(sub_url)
+                    if not chosen_subs:
+                        fallback = reddit_match.get("search_fallback")
+                        fb_url = str(fallback.get("url") or "").strip() if isinstance(fallback, dict) else ""
+                        if fb_url and fb_url not in combined_source_urls:
+                            combined_source_urls.append(fb_url)
+                except Exception as exc:
+                    logger.warning(
+                        "Automatic Reddit subreddit discovery during follow failed for '%s': %s",
+                        person["display_name"],
+                        exc,
+                    )
+
             auto_created_schedules = sync_person_download_sources(
                 person,
                 schedules_repo=self.schedules_repo,
                 download_profiles=self.download_profiles,
-                extra_source_urls=profile.source_urls,
+                extra_source_urls=combined_source_urls,
             )
 
         return {
@@ -653,7 +748,11 @@ class DiscoveryService:
                 "country": babe_profile.country,
                 "aliases": list(babe_profile.aliases),
                 "gallery_portraits": gallery_portraits[:6],
-                "gallery_count": max(len(gallery_portraits), 1 if babe_profile.avatar_url else 0),
+                "gallery_count": max(
+                    int(raw_meta.get("gallery_count") or 0),
+                    len(gallery_portraits),
+                    1 if babe_profile.avatar_url else 0,
+                ),
                 "external_ids": [ext.to_dict() for ext in babe_profile.external_ids],
                 "source_urls": list(babe_profile.source_urls),
             }

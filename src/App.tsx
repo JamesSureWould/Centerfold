@@ -2282,13 +2282,15 @@ export default function App() {
         resolved_external_id: card.resolved_external_id,
         queue_initial_downloads: queueInitialDownloads,
       });
-      const [, , , nextSchedules] = await Promise.all([
+      const [, , , nextSchedules, nextJobs] = await Promise.all([
         probeSystem(),
         loadPeople(),
         loadDiscover(),
         centerfoldApi.listDownloadSchedules().catch(() => null),
+        centerfoldApi.listJobs({ limit: 50, jobType: 'download' }).catch(() => null),
       ]);
       if (nextSchedules) setDownloadSchedules(nextSchedules);
+      if (nextJobs) setDownloadJobs(nextJobs);
       return res;
     }
 

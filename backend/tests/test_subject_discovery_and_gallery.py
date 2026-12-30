@@ -562,6 +562,250 @@ class SubjectDiscoveryAndGalleryTests(unittest.TestCase):
         self.assertEqual(merged[3].provider, "reddit")
         self.assertEqual(merged[3].display_name, "Pamela Anderson")
 
+    def test_native_babepedia_downloader_extracts_full_gallery_and_stages_into_library(self) -> None:
+        from app.classifier.pipeline import ClassificationPipeline
+        from app.classifier.stage1_rules import Stage1RulesClassifier
+        from app.providers.babepedia import extract_profile_gallery_urls
+        from app.services.download_profiles import DownloadSourceProfile
+        from app.services.downloader import DownloadRunner, is_babepedia_profile_url
+        from app.services.staging import StagingPipeline
+
+        fixture_path = (
+            Path(__file__).resolve().parents[2]
+            / "public"
+            / "assets"
+            / "aistudio"
+            / "Paste_December_20__2026_-_12_31PM_57d0f50a"
+        )
+        self.assertTrue(fixture_path.is_file(), f"Missing real Babepedia fixture: {fixture_path}")
+        real_html = fixture_path.read_text(encoding="utf-8", errors="replace")
+
+        self.assertTrue(is_babepedia_profile_url("https://www.babepedia.com/babe/Sofia_Gomez"))
+        self.assertFalse(is_babepedia_profile_url("https://www.reddit.com/r/SofiaGomez/"))
+
+        display_name, gallery_urls = extract_profile_gallery_urls(
+            real_html,
+            final_url="https://www.babepedia.com/babe/Sofia_Gomez",
+        )
+        self.assertEqual(display_name, "Sofia Gomez")
+        # Must extract primary portrait, alternate portraits, AND user-uploaded gallery images (15+)
+        self.assertGreaterEqual(len(gallery_urls), 15)
+        self.assertIn("https://www.babepedia.com/pics/Sofia%20Gomez.jpg", gallery_urls)
+        self.assertTrue(any("/user-uploads/" in u for u in gallery_urls))
+        self.assertFalse(any("_thumb" in u.lower() for u in gallery_urls))
+
+        fetched_urls: list[str] = []
+        seen_headers: list[dict[str, str]] = []
+
+        def fake_html_fetch(url: str, headers: dict[str, str]) -> tuple[str, str]:
+            seen_headers.append(headers)
+            return real_html, "https://www.babepedia.com/babe/Sofia_Gomez"
+
+        def fake_img_fetch(url: str, headers: dict[str, str]) -> tuple[bytes, str]:
+            fetched_urls.append(url)
+            seen_headers.append(headers)
+            # Unique valid-looking JPEG header + payload per URL so SHA-256 differs per image
+            return (b"\xff\xd8\xff\xe0" + url.encode("utf-8") + b"0" * 120), "image/jpeg"
+
+        runner = DownloadRunner(
+            storage=self.storage,
+            cookies_path=self.config_dir / "cookies.txt",
+            archives_dir=self.storage.cache_dir / "archives",
+            html_fetcher=fake_html_fetch,
+            image_fetcher=fake_img_fetch,
+        )
+        babe_profile = DownloadSourceProfile(
+            slug="babepedia",
+            display_name="Babepedia",
+            domains=["babepedia.com"],
+            max_items=3,
+            sleep_request_sec=0.0,
+            use_archive=True,
+        )
+
+        # Run 1: grabs first 3 full-res gallery photos natively (no gallery-dl binary needed)
+        job1 = self.jobs_repo.create_job(
+            "download",
+            payload={"url": "https://www.babepedia.com/babe/Sofia_Gomez", "source_override": "Babepedia"},
+        )
+        outcome1 = runner.run(
+            job_id=job1["id"],
+            url="https://www.babepedia.com/babe/Sofia_Gomez",
+            tool="gallery-dl",
+            profile=babe_profile,
+        )
+        self.assertEqual(outcome1.exit_code, 0)
+        self.assertEqual(outcome1.downloaded_items, 3)
+        self.assertTrue(outcome1.reached_item_limit)
+        self.assertEqual(len(fetched_urls), 3)
+        self.assertTrue(all("Mozilla/5.0" in h.get("User-Agent", "") for h in seen_headers))
+        self.assertTrue(all("babepedia.com" in h.get("Referer", "") for h in seen_headers))
+
+        # Stage Run 1 into /data/People/Sofia Gomez/Babepedia/Photos/
+        person = self.people_repo.create_person(display_name="Sofia Gomez")
+        stage1 = Stage1RulesClassifier(self.storage.sources_yaml_path)
+        staging = StagingPipeline(
+            storage=self.storage,
+            people_repo=self.people_repo,
+            media_repo=self.media_repo,
+            jobs_repo=self.jobs_repo,
+            processor=MediaProcessor(self.storage),
+            classifier=ClassificationPipeline(stage1=stage1),
+        )
+        ingest = asyncio.run(
+            staging.process_job_inbox(
+                job_id=job1["id"],
+                submitted_url="https://www.babepedia.com/babe/Sofia_Gomez",
+                person_id=int(person["id"]),
+                source_override="Babepedia",
+            )
+        )
+        self.assertEqual(ingest["imported"], 3)
+        babe_dir = self.media_dir / "People" / "Sofia Gomez" / "Babepedia"
+        self.assertEqual(len(list(babe_dir.glob("*.jpg"))), 3)
+        sources = self.people_repo.get_person_sources(int(person["id"]))
+        self.assertEqual(sources[0]["name"], "Babepedia")
+        self.assertEqual(sources[0]["count"], 3)
+
+        # Run 2 with archive enabled: skips first 3 already-archived photos and downloads the next 3!
+        job2 = self.jobs_repo.create_job(
+            "download",
+            payload={"url": "https://www.babepedia.com/babe/Sofia_Gomez", "source_override": "Babepedia"},
+        )
+        outcome2 = runner.run(
+            job_id=job2["id"],
+            url="https://www.babepedia.com/babe/Sofia_Gomez",
+            tool="gallery-dl",
+            profile=babe_profile,
+        )
+        self.assertEqual(outcome2.skipped_archived, 3)
+        self.assertEqual(outcome2.downloaded_items, 3)
+        self.assertEqual(len(set(fetched_urls)), 6)
+
+    def test_reddit_autocomplete_cookies_and_follow_auto_stages_subreddits_and_babepedia(self) -> None:
+        from app.providers._http import load_cookie_header
+
+        # 1. Verify Netscape cookies.txt loader extracts matching reddit.com cookies safely
+        cookies_file = self.config_dir / "cookies.txt"
+        cookies_file.write_text(
+            "# Netscape HTTP Cookie File\n"
+            ".reddit.com\tTRUE\t/\tTRUE\t0\treddit_session\ttest_sess_123\n"
+            ".reddit.com\tTRUE\t/\tFALSE\t0\tover18\t1\n"
+            ".otherdomain.com\tTRUE\t/\tTRUE\t0\tignored\txyz\n",
+            encoding="utf-8",
+        )
+        cookie_hdr = load_cookie_header(cookies_file, "https://www.reddit.com/subreddits/search.json")
+        self.assertIsNotNone(cookie_hdr)
+        assert cookie_hdr is not None
+        self.assertIn("reddit_session=test_sess_123", cookie_hdr)
+        self.assertIn("over18=1", cookie_hdr)
+        self.assertNotIn("ignored=xyz", cookie_hdr)
+
+        # 2. Simulate /subreddits/search.json failing with 403 while /api/subreddit_autocomplete_v2.json succeeds
+        async def fake_reddit_http(
+            method: str,
+            url: str,
+            headers: Any = None,
+            params: Any = None,
+            json_body: Any = None,
+        ) -> dict[str, Any]:
+            if "/subreddits/search.json" in url:
+                raise RuntimeError("HTTP 403 Forbidden")
+            if "/api/subreddit_autocomplete_v2.json" in url:
+                return {
+                    "data": {
+                        "children": [
+                            {
+                                "kind": "t5",
+                                "data": {
+                                    "display_name": "SofiaGomez",
+                                    "title": "Sofia Gomez",
+                                    "public_description": "Sofia Gomez community",
+                                    "subscribers": 91000,
+                                    "over18": True,
+                                    "subreddit_type": "public",
+                                },
+                            },
+                            {
+                                "kind": "t5",
+                                "data": {
+                                    "display_name": "SofiaGomezPics",
+                                    "title": "Sofia Gomez Pics",
+                                    "public_description": "Gallery",
+                                    "subscribers": 12000,
+                                    "over18": False,
+                                    "subreddit_type": "public",
+                                },
+                            },
+                        ]
+                    }
+                }
+            return {}
+
+        clock = {"now": 100.0}
+
+        async def fake_babe_request(url: str, headers: Any, params: Any) -> tuple[str, str]:
+            if "search" in url:
+                return SAMPLE_BABEPEDIA_SEARCH_HTML, url
+            return SAMPLE_BABEPEDIA_HTML, "https://www.babepedia.com/babe/Sofia_Gomez"
+
+        async def fake_sleep(delay: float) -> None:
+            clock["now"] += delay
+
+        async def fake_portrait_fetch(url: str) -> tuple[bytes, str]:
+            return b"\xff\xd8\xff\xe0fake-jpeg-bytes", "image/jpeg"
+
+        registry = ProviderRegistry()
+        registry.register(
+            BabepediaProvider(
+                self.provider_config,
+                cache_dir=self.storage.providers_cache_dir,
+                request_fn=fake_babe_request,
+                monotonic_fn=lambda: clock["now"],
+                sleep_fn=fake_sleep,
+            )
+        )
+        registry.register(
+            RedditVisualProvider(
+                self.provider_config,
+                registry=registry,
+                http_request=fake_reddit_http,
+                cookies_path=cookies_file,
+            )
+        )
+
+        fake_worker = _FakeWorker(self.jobs_repo)
+        service = DiscoveryService(
+            registry=registry,
+            storage=self.storage,
+            people_repo=self.people_repo,
+            media_repo=self.media_repo,
+            processor=MediaProcessor(self.storage),
+            worker=fake_worker,  # type: ignore[arg-type]
+            schedules_repo=self.schedules_repo,
+            download_profiles=self.download_profiles,
+            portrait_fetcher=fake_portrait_fetch,
+        )
+
+        # Follow directly from Discover (with queue_initial_downloads=False)
+        follow_res = asyncio.run(
+            service.follow_subject(
+                provider="babepedia",
+                external_id="Sofia_Gomez",
+                queue_initial_downloads=False,
+            )
+        )
+        self.assertTrue(follow_res["created"])
+        # Babepedia gallery pull MUST be queued automatically in the background
+        self.assertEqual(len(follow_res["queued_jobs"]), 1)
+        self.assertEqual(fake_worker.calls[0]["urls"], ["https://www.babepedia.com/babe/Sofia_Gomez"])
+        self.assertEqual(fake_worker.calls[0]["source_override"], "Babepedia")
+
+        # Matching Reddit subreddits discovered via autocomplete MUST be staged automatically as Download Sources
+        staged_urls = {u for s in follow_res["auto_created_schedules"] for u in s["urls"]}
+        self.assertIn("https://www.reddit.com/r/SofiaGomez/", staged_urls)
+        self.assertIn("https://www.reddit.com/r/SofiaGomezPics/", staged_urls)
+
 
 if __name__ == "__main__":
     unittest.main()

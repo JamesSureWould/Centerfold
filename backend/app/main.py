@@ -83,7 +83,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         providers.register(TMDBProvider(provider_config))
         providers.register(BabepediaProvider(provider_config, cache_dir=storage.providers_cache_dir))
         providers.register(stashdb_provider)
-        providers.register(RedditVisualProvider(provider_config, registry=providers))
+        providers.register(
+            RedditVisualProvider(provider_config, registry=providers, cookies_path=cfg.cookies_path)
+        )
 
         # External Integrations (Stash GraphQL & Whisparr v3 REST)
         integrations_config = IntegrationsConfigStore(cfg.integrations_config_path)
