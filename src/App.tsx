@@ -8,11 +8,9 @@ import {
   Menu,
   PanelLeftClose,
   PanelLeftOpen,
-  Plus,
   Search,
   Settings,
   Tag,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -373,6 +371,7 @@ export default function App() {
   const [discoverHideFollowed, setDiscoverHideFollowed] = useState(false);
   const [discoverSearchQuery, setDiscoverSearchQuery] = useState('');
   const [discoverLoading, setDiscoverLoading] = useState(false);
+  const discoverReqIdRef = useRef(0);
   const [discoverWarnings, setDiscoverWarnings] = useState<string[]>([]);
   const [discoverBoards, setDiscoverBoards] = useState<DiscoverBoard[]>(
     INITIAL_PREVIEW_DISCOVER_BOARDS,
@@ -1938,21 +1937,25 @@ export default function App() {
   // Phase 4: Discover Feed, Boards, Filters, Search, Follow & Provider Config
   // ---------------------------------------------------------------------------
   const loadDiscover = useCallback(async () => {
+    const reqId = ++discoverReqIdRef.current;
     setDiscoverLoading(true);
-    const activeBoard = activeDiscoverBoardId
-      ? discoverBoards.find((b) => b.id === activeDiscoverBoardId) ?? null
-      : null;
+    const trimmedQuery = discoverSearchQuery.trim();
+    const activeBoard =
+      !trimmedQuery && activeDiscoverBoardId
+        ? discoverBoards.find((b) => b.id === activeDiscoverBoardId) ?? null
+        : null;
     const effectiveFilters = activeBoard ? boardToFilterState(activeBoard) : discoverFilters;
 
     if (backendConnected) {
       try {
-        if (discoverSearchQuery.trim()) {
+        if (trimmedQuery) {
           const res = await centerfoldApi.discoverSearch({
-            q: discoverSearchQuery.trim(),
+            q: trimmedQuery,
             limit: 16,
             hideFollowed: discoverHideFollowed,
-            filters: effectiveFilters,
+            filters: discoverFilters,
           });
+          if (reqId !== discoverReqIdRef.current) return;
           setDiscoverCards(res.items);
           setDiscoverWarnings(res.warnings);
           setDiscoverProviders(res.providers);
@@ -1964,16 +1967,20 @@ export default function App() {
             boardId: activeBoard ? activeBoard.id : null,
             filters: activeBoard ? undefined : discoverFilters,
           });
+          if (reqId !== discoverReqIdRef.current) return;
           setDiscoverCards(res.items);
           setDiscoverWarnings(res.warnings);
           setDiscoverProviders(res.providers);
         }
       } catch (err) {
+        if (reqId !== discoverReqIdRef.current) return;
         setDiscoverWarnings([
           err instanceof Error ? err.message : 'Unable to fetch discovery feed.',
         ]);
       } finally {
-        setDiscoverLoading(false);
+        if (reqId === discoverReqIdRef.current) {
+          setDiscoverLoading(false);
+        }
       }
       return;
     }
@@ -2069,12 +2076,23 @@ export default function App() {
       return true;
     });
 
-    if (effectiveFilters.sort_by === 'scene_count') {
+    if (q) {
+      const scorePreview = (c: DiscoverCard): number => {
+        const nameLow = c.display_name.toLowerCase();
+        if (nameLow === q) return 100;
+        if (c.aliases.some((a) => a.toLowerCase() === q)) return 92;
+        if (nameLow.startsWith(q)) return 85;
+        if (nameLow.includes(q)) return 75;
+        return 40;
+      };
+      annotated.sort((a, b) => scorePreview(b) - scorePreview(a));
+    } else if (effectiveFilters.sort_by === 'scene_count') {
       annotated.sort((a, b) => (b.scene_count ?? -1) - (a.scene_count ?? -1));
     } else if (effectiveFilters.sort_by === 'upvotes') {
       annotated.sort((a, b) => (b.score ?? -1) - (a.score ?? -1));
     }
 
+    if (reqId !== discoverReqIdRef.current) return;
     setDiscoverCards(annotated);
     setDiscoverLoading(false);
   }, [
@@ -3237,6 +3255,9 @@ export default function App() {
     e.preventDefault();
     const cleaned = globalSearchDraft.trim();
     if (section === 'discover') {
+      if (cleaned) {
+        setActiveDiscoverBoardId(null);
+      }
       setDiscoverSearchQuery(cleaned);
       setDiscoverPage(1);
       return;
@@ -3282,8 +3303,6 @@ export default function App() {
     { id: 'unsorted', label: 'Unsorted', icon: Inbox },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
-
-  const isPeopleDirectory = section === 'people' && activePersonId === null;
 
   return (
     <div className="flex min-h-screen flex-col bg-[#08080A] text-zinc-100">
@@ -3363,29 +3382,6 @@ export default function App() {
               </kbd>
             )}
           </form>
-
-          {/* Right: Single Contextual Primary Action */}
-          <div className="ml-auto flex shrink-0 items-center sm:ml-0">
-            {isPeopleDirectory ? (
-              <button
-                type="button"
-                onClick={() => setAddModalOpen(true)}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E11D48] px-3.5 py-2 text-xs font-semibold text-white shadow-md shadow-rose-950/35 transition-colors hover:bg-[#F43F5E]"
-              >
-                <UserPlus className="h-3.5 w-3.5" />
-                <span>Add Subject</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => setAddDownloadOpen(true)}
-                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E11D48] px-3.5 py-2 text-xs font-semibold text-white shadow-md shadow-rose-950/35 transition-colors hover:bg-[#F43F5E]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>Download</span>
-              </button>
-            )}
-          </div>
         </div>
       </header>
 
@@ -3850,6 +3846,7 @@ export default function App() {
                 }}
                 onViewModeChange={handleDiscoverViewModeChange}
                 onSearchSubmit={(q) => {
+                  setActiveDiscoverBoardId(null);
                   setDiscoverSearchQuery(q);
                   setDiscoverPage(1);
                 }}

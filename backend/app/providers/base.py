@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import difflib
 import logging
+import re
+import unicodedata
 from abc import ABC, abstractmethod
 from dataclasses import asdict, dataclass, field
 from datetime import date
@@ -233,6 +236,136 @@ class MetadataProvider(ABC):
         """Return paginated trending/featured subjects for the Discovery Hub."""
 
 
+_SEARCH_SEP_RE = re.compile(r"[^a-z0-9]+")
+
+
+def _normalize_search_text(value: str | None) -> str:
+    if not value:
+        return ""
+    decomposed = unicodedata.normalize("NFKD", str(value))
+    ascii_only = "".join(ch for ch in decomposed if not unicodedata.combining(ch))
+    return _SEARCH_SEP_RE.sub(" ", ascii_only.lower()).strip()
+
+
+def score_search_result(card: ProviderSearchResult, query: str) -> float:
+    """
+    Score how closely a ProviderSearchResult matches a user search query (0.0 = unrelated, 100.0 = exact match).
+    Used both to drop unrelated fallback/recent cards and to rank exact matches from all providers at Row 1.
+    """
+    q_norm = _normalize_search_text(query)
+    if not q_norm:
+        return 0.0
+    q_compact = q_norm.replace(" ", "")
+    q_tokens = [tok for tok in q_norm.split() if tok]
+    sig_tokens = [tok for tok in q_tokens if len(tok) >= 2] or q_tokens
+
+    def _score_text(candidate_raw: str | None, *, weight: float = 1.0) -> float:
+        cand_norm = _normalize_search_text(candidate_raw)
+        if not cand_norm:
+            return 0.0
+        cand_compact = cand_norm.replace(" ", "")
+        cand_tokens = [tok for tok in cand_norm.split() if tok]
+
+        # 1. Exact full match
+        if cand_norm == q_norm:
+            return 100.0 * weight
+        if cand_compact == q_compact and len(q_compact) >= 3:
+            return 96.0 * weight
+
+        # 2. Prefix / starts-with match (e.g. "pamela" -> "Pamela Anderson")
+        if cand_norm.startswith(f"{q_norm} ") or (len(q_norm) >= 3 and cand_norm.startswith(q_norm)):
+            return 86.0 * weight
+
+        # 3. Multi-word or single-word token coverage
+        if len(sig_tokens) >= 2:
+            exact_word_hits = sum(1 for t in sig_tokens if t in cand_tokens)
+            prefix_word_hits = sum(
+                1 for t in sig_tokens if any(ct.startswith(t) for ct in cand_tokens)
+            )
+            if exact_word_hits == len(sig_tokens):
+                return 84.0 * weight
+            if prefix_word_hits == len(sig_tokens):
+                return 80.0 * weight
+            if all(t in cand_compact for t in sig_tokens):
+                return 76.0 * weight
+
+            # Fuzzy match for slight typos (e.g. "pamella anderson")
+            ratio = difflib.SequenceMatcher(None, q_compact, cand_compact).ratio()
+            if ratio >= 0.78:
+                return (58.0 + (ratio - 0.78) * 60.0) * weight
+
+            # Partial token match (only meaningful tokens >= 3 chars)
+            strong_tokens = [t for t in sig_tokens if len(t) >= 3]
+            if strong_tokens:
+                matched_strong = sum(
+                    1
+                    for t in strong_tokens
+                    if t in cand_tokens or any(ct.startswith(t) and len(t) >= 4 for ct in cand_tokens)
+                )
+                if matched_strong > 0:
+                    frac = matched_strong / len(strong_tokens)
+                    return (22.0 + frac * 26.0) * weight
+            return 0.0
+
+        # Single-token query
+        tok = sig_tokens[0]
+        if tok in cand_tokens:
+            return 82.0 * weight
+        if any(ct.startswith(tok) for ct in cand_tokens):
+            return 74.0 * weight
+        if len(tok) >= 3 and tok in cand_compact:
+            return 60.0 * weight
+        if len(tok) >= 4:
+            best_tok_ratio = max(
+                (difflib.SequenceMatcher(None, tok, ct).ratio() for ct in cand_tokens),
+                default=0.0,
+            )
+            if best_tok_ratio >= 0.80:
+                return (52.0 + (best_tok_ratio - 0.80) * 50.0) * weight
+        return 0.0
+
+    best = _score_text(card.display_name, weight=1.0)
+
+    for alias in card.aliases or []:
+        best = max(best, _score_text(alias, weight=0.92))
+
+    # Non-numeric slug external_id (e.g. Babepedia "Pamela_Anderson")
+    if card.external_id and not card.external_id.isdigit() and len(card.external_id) <= 80:
+        best = max(best, _score_text(card.external_id.replace("_", " "), weight=0.94))
+
+    # Reddit post titles (slightly discounted relative to catalog display_name)
+    if card.post_title:
+        post_norm = _normalize_search_text(card.post_title)
+        if q_norm in post_norm:
+            best = max(best, 78.0)
+        elif len(sig_tokens) >= 2 and all(t in post_norm.split() for t in sig_tokens):
+            best = max(best, 70.0)
+        else:
+            best = max(best, _score_text(card.post_title, weight=0.55))
+
+    # Summary / disambiguation fallback (low weight so it never outranks real name matches)
+    if best == 0.0 and card.summary:
+        sum_norm = _normalize_search_text(card.summary)
+        if len(q_norm) >= 4 and q_norm in sum_norm:
+            best = 18.0
+
+    return round(best, 2)
+
+
+def _search_relevance_tier(score: float) -> int:
+    if score >= 92.0:
+        return 5
+    if score >= 76.0:
+        return 4
+    if score >= 56.0:
+        return 3
+    if score >= 25.0:
+        return 2
+    if score > 0.0:
+        return 1
+    return 0
+
+
 class ProviderRegistry:
     """Registry managing enabled MetadataProvider plugins and concurrent fan-out queries."""
 
@@ -291,7 +424,7 @@ class ProviderRegistry:
         exclude_keys: set[str] | None = None,
         filters: DiscoverFilters | None = None,
     ) -> tuple[list[ProviderSearchResult], list[str]]:
-        """Query all enabled providers concurrently and collect results + non-fatal provider warnings."""
+        """Query all enabled providers concurrently, filter unrelated noise, and rank best matches first."""
         effective_keys = provider_keys or (filters.providers if filters and filters.providers else None)
         providers = self.active_providers(provider_keys=effective_keys, exclude_keys=exclude_keys)
         if not providers:
@@ -311,12 +444,24 @@ class ProviderRegistry:
                 return p.provider_key, [], f"{p.display_name}: {exc}"
 
         outcomes = await asyncio.gather(*(_run_one(p) for p in providers))
-        merged: list[ProviderSearchResult] = []
+        scored: list[tuple[tuple[int, int, int, float, int], ProviderSearchResult]] = []
         warnings: list[str] = []
+
         for _, items, err in outcomes:
-            merged.extend(items)
             if err:
                 warnings.append(err)
+            for idx, item in enumerate(items):
+                rel = score_search_result(item, name)
+                if rel <= 0.0:
+                    continue
+                tier = _search_relevance_tier(rel)
+                is_catalog = 1 if item.provider != "reddit" else 0
+                has_thumb = 1 if item.thumbnail_url else 0
+                sort_key = (tier, is_catalog, has_thumb, rel, -idx)
+                scored.append((sort_key, item))
+
+        scored.sort(key=lambda pair: pair[0], reverse=True)
+        merged = [item for _, item in scored]
         return merged, warnings
 
     async def get_trending_feed(

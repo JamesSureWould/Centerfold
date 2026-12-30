@@ -395,6 +395,20 @@ class RedditVisualProvider(MetadataProvider):
         cards.sort(key=lambda c: c.score or 0, reverse=True)
         return cards
 
+    @staticmethod
+    def _post_title_matches_query(title: str, query: str) -> bool:
+        clean_title = _NON_ALNUM_RE.sub(" ", html.unescape(title or "").lower()).strip()
+        clean_query = _NON_ALNUM_RE.sub(" ", (query or "").lower()).strip()
+        if not clean_title or not clean_query:
+            return False
+        if clean_query in clean_title:
+            return True
+        q_tokens = [tok for tok in clean_query.split() if len(tok) >= 2] or clean_query.split()
+        title_tokens = set(clean_title.split())
+        if len(q_tokens) >= 2:
+            return all(tok in title_tokens or tok in clean_title for tok in q_tokens)
+        return any(tok in clean_title for tok in q_tokens)
+
     async def search(
         self,
         name: str,
@@ -410,12 +424,13 @@ class RedditVisualProvider(MetadataProvider):
         timeframe = (
             str(filters.reddit_timeframe)
             if (filters and filters.reddit_timeframe)
-            else "year"
+            else "all"
         )
         min_upvotes = filters.min_upvotes if (filters and filters.min_upvotes is not None) else 0
         if not query or not subreddits:
             return []
 
+        reddit_query = f'"{query}"' if " " in query else query
         cards: list[ProviderSearchResult] = []
         per_sub = max(2, min(limit, 8))
         for sub in subreddits[:4]:
@@ -423,9 +438,9 @@ class RedditVisualProvider(MetadataProvider):
                 data = await self._get(
                     f"https://www.reddit.com/r/{sub}/search.json",
                     params={
-                        "q": query,
+                        "q": reddit_query,
                         "restrict_sr": "1",
-                        "sort": "top",
+                        "sort": "relevance",
                         "t": timeframe,
                         "limit": per_sub,
                         "raw_json": 1,
@@ -440,6 +455,9 @@ class RedditVisualProvider(MetadataProvider):
                 if not isinstance(post, dict):
                     continue
                 if min_upvotes > 0 and int(post.get("score") or 0) < min_upvotes:
+                    continue
+                raw_title = str(post.get("title") or "")
+                if not self._post_title_matches_query(raw_title, query):
                     continue
                 card = await self._build_card_from_post(post, sub)
                 if card is not None and (filters is None or filters.matches_card(card)):

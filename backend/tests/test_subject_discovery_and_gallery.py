@@ -399,6 +399,169 @@ class SubjectDiscoveryAndGalleryTests(unittest.TestCase):
         self.assertIn("Sofia Gomez — r/SofiaGomez", staged_names)
         self.assertIn("Sofia Gomez — r/SofiaGomezPics", staged_names)
 
+    def test_cross_provider_search_ranks_exact_matches_first_and_recovers_babepedia_profile(self) -> None:
+        """
+        Reproduces the reported 'pamela anderson' bug:
+          - Babepedia /search/?search_term_string= returns unrelated recent/menu babes
+          - Babepedia /babe/Pamela_Anderson exists directly
+          - TMDB returns many partial matches before exact match
+          - StashDB returns Pamela Anderson
+          - Reddit returns both an unrelated post and a Pamela Anderson post
+        Verifies:
+          1. Unrelated recent/menu Babepedia models are discarded (0 noise).
+          2. Pamela Anderson's Babepedia profile is recovered directly via /babe/Pamela_Anderson.
+          3. Exact matches from Babepedia, TMDB, and StashDB ALL rank at the very top (Row 1),
+             ahead of partial matches and individual Reddit posts.
+        """
+        from app.providers.stashdb import StashDBProvider
+        from app.providers.tmdb import TMDBProvider
+
+        self.provider_config.update(
+            {
+                "tmdb": {"enabled": True, "api_key": "fake-tmdb"},
+                "babepedia": {"enabled": True},
+                "stashdb": {"enabled": True, "api_key": "fake-stash"},
+                "reddit": {"enabled": True, "subreddits": ["OldSchoolCool"]},
+            }
+        )
+
+        bogus_recent_html = """<!doctype html>
+        <html><body>
+          <nav>
+            <div class="thumbshot thumbshotsmall menuthumb">
+              <a href="/babe/Natalia_Mallmann"><img src="/pics/Natalia.jpg" alt="Natalia Mallmann"></a>
+            </div>
+          </nav>
+          <main id="content">
+            <div class="thumbsblock">
+              <div class="thumbshot"><a href="/babe/Recent_Model_One"><img src="/pics/r1.jpg" alt="Recent Model One"></a></div>
+              <div class="thumbshot"><a href="/babe/Recent_Model_Two"><img src="/pics/r2.jpg" alt="Recent Model Two"></a></div>
+              <div class="thumbshot"><a href="/babe/Recent_Model_Three"><img src="/pics/r3.jpg" alt="Recent Model Three"></a></div>
+            </div>
+          </main>
+        </body></html>
+        """
+
+        pamela_babe_html = """<!doctype html>
+        <html>
+        <head><link rel="canonical" href="https://www.babepedia.com/babe/Pamela_Anderson" /></head>
+        <body>
+          <div id="name-block"><h1 id="babename">Pamela Anderson</h1></div>
+          <div id="profimg"><a class="img" href="/pics/Pamela%20Anderson.jpg"><img class="thumbnail" src="/pics/Pamela%20Anderson_thumb3.jpg" /></a></div>
+          <div id="personal-info-block"><div class="info-grid">
+            <div class="info-item"><span class="label">Birthplace:</span><span class="value"><a href="/topbabespercountry/Canada">Canada</a></span></div>
+          </div></div>
+          <p id="biotext">Canadian-American actress and glamour model.</p>
+        </body>
+        </html>
+        """
+
+        clock = {"now": 100.0}
+
+        async def fake_babe_request(url: str, headers: Any, params: Any) -> tuple[str, str]:
+            if "/babe/Pamela_Anderson" in url:
+                return pamela_babe_html, "https://www.babepedia.com/babe/Pamela_Anderson"
+            return bogus_recent_html, url
+
+        async def fake_sleep(delay: float) -> None:
+            clock["now"] += delay
+
+        async def fake_tmdb_http(method: str, url: str, headers: Any, params: Any, body: Any) -> dict[str, Any]:
+            # Simulate TMDB returning many partial matches BEFORE the exact match
+            results = [
+                {"id": 500 + i, "name": f"Anderson Crew {i}", "profile_path": f"/c{i}.jpg", "gender": 2}
+                for i in range(10)
+            ]
+            results.append(
+                {"id": 999, "name": "Pamela Anderson", "profile_path": "/pam.jpg", "gender": 1}
+            )
+            return {"results": results}
+
+        async def fake_stashdb_http(method: str, url: str, headers: Any, params: Any, body: Any) -> dict[str, Any]:
+            return {
+                "data": {
+                    "searchPerformer": [
+                        {
+                            "id": "stash-pam-1",
+                            "name": "Pamela Anderson",
+                            "aliases": ["Pam Anderson"],
+                            "gender": "FEMALE",
+                            "country": "CA",
+                            "birth_date": "1967-07-01",
+                            "scene_count": 5,
+                            "images": [{"url": "https://cdn.example.com/pam.jpg", "width": 800, "height": 1200}],
+                            "urls": [],
+                        }
+                    ]
+                }
+            }
+
+        async def fake_reddit_http(method: str, url: str, headers: Any, params: Any, body: Any) -> dict[str, Any]:
+            return {
+                "data": {
+                    "children": [
+                        {
+                            "data": {
+                                "id": "rd_unrelated",
+                                "title": "Gillian Anderson on set 1996",
+                                "permalink": "/r/OldSchoolCool/comments/rd_unrelated/gillian/",
+                                "url_overridden_by_dest": "https://i.redd.it/gillian.jpg",
+                                "score": 9000,
+                                "stickied": False,
+                            }
+                        },
+                        {
+                            "data": {
+                                "id": "rd_pam",
+                                "title": "Pamela Anderson in Playboy (1999)",
+                                "permalink": "/r/OldSchoolCool/comments/rd_pam/pamela/",
+                                "url_overridden_by_dest": "https://i.redd.it/pamela.jpg",
+                                "score": 3200,
+                                "stickied": False,
+                            }
+                        },
+                    ]
+                }
+            }
+
+        registry = ProviderRegistry()
+        registry.register(TMDBProvider(self.provider_config, http_request=fake_tmdb_http))
+        registry.register(
+            BabepediaProvider(
+                self.provider_config,
+                cache_dir=self.storage.providers_cache_dir,
+                request_fn=fake_babe_request,
+                monotonic_fn=lambda: clock["now"],
+                sleep_fn=fake_sleep,
+            )
+        )
+        registry.register(StashDBProvider(self.provider_config, http_request=fake_stashdb_http))
+        registry.register(
+            RedditVisualProvider(
+                self.provider_config,
+                registry=registry,
+                http_request=fake_reddit_http,
+            )
+        )
+
+        merged, warnings = asyncio.run(registry.search_all("pamela anderson", limit=16))
+        self.assertEqual(warnings, [])
+
+        # Zero unrelated recent Babepedia models or Gillian Anderson posts leaked through
+        names = [c.display_name for c in merged]
+        self.assertNotIn("Recent Model One", names)
+        self.assertNotIn("Natalia Mallmann", names)
+        self.assertNotIn("Gillian Anderson", names)
+
+        # Row 1 (first 3 results) MUST be the exact catalog matches from TMDB, Babepedia, and StashDB!
+        top3 = merged[:3]
+        self.assertEqual([c.display_name for c in top3], ["Pamela Anderson", "Pamela Anderson", "Pamela Anderson"])
+        self.assertEqual({c.provider for c in top3}, {"babepedia", "tmdb", "stashdb"})
+
+        # Row 1 col 4 should be the matching Reddit post for Pamela Anderson, ahead of partial "Anderson Crew" matches
+        self.assertEqual(merged[3].provider, "reddit")
+        self.assertEqual(merged[3].display_name, "Pamela Anderson")
+
 
 if __name__ == "__main__":
     unittest.main()

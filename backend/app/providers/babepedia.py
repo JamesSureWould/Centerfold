@@ -23,6 +23,7 @@ from app.providers.base import (
     ProviderProfile,
     ProviderSearchResult,
     compute_age_from_birthdate,
+    score_search_result,
 )
 from app.providers.config_store import ProviderConfigStore
 
@@ -655,10 +656,98 @@ def parse_profile_html(
     )
 
 
-def _is_inside_more_like(node: Any) -> bool:
-    if hasattr(node, "find_parent"):
-        return node.find_parent(id="morelikethumbs") is not None
+_EXCLUDED_ANCESTOR_TAGS = frozenset({"aside", "nav", "header", "footer"})
+_EXCLUDED_ANCESTOR_IDS = frozenset({
+    "morelikethumbs",
+    "morelikesection",
+    "recentlyviewed",
+    "recentlyviewedthumbs",
+    "top25",
+    "mostviewed",
+    "sidebar",
+})
+_NAME_PARTICLES = frozenset({"de", "del", "la", "le", "van", "von", "di", "da", "du", "dos", "das"})
+
+
+def _is_excluded_thumbshot(node: Any, *, exclude_more_like: bool = True) -> bool:
+    """Skip menu dropdown thumbs, sidebar charts, recently-viewed widgets, and 'More Like' blocks."""
+    classes = {str(c).lower() for c in (node.get("class") or [])}
+    if "menuthumb" in classes:
+        return True
+
+    cur = getattr(node, "parent", None)
+    while cur is not None:
+        tag = str(getattr(cur, "name", None) or getattr(cur, "tag", None) or "").lower()
+        if tag in _EXCLUDED_ANCESTOR_TAGS:
+            return True
+        if exclude_more_like and hasattr(cur, "get"):
+            cid = str(cur.get("id") or "").lower()
+            if cid in _EXCLUDED_ANCESTOR_IDS:
+                return True
+        cur = getattr(cur, "parent", None)
     return False
+
+
+def _profile_to_search_result(profile: ProviderProfile) -> ProviderSearchResult:
+    professions = str((profile.raw_metadata.get("info") or {}).get("professions") or "")
+    summary_parts = [p for p in [profile.country, professions] if p]
+    return ProviderSearchResult(
+        provider="babepedia",
+        category="models",
+        external_id=profile.external_id,
+        display_name=profile.display_name,
+        aliases=list(profile.aliases),
+        thumbnail_url=profile.avatar_url,
+        country=profile.country,
+        summary=" · ".join(summary_parts)[:120] or "Babepedia Profile",
+        url=f"{BABEPEDIA_BASE_URL}/babe/{quote(profile.external_id, safe='_-')}",
+        source_urls=list(profile.source_urls),
+        gender="female",
+        birthdate=profile.birthdate,
+        age=compute_age_from_birthdate(profile.birthdate) if profile.birthdate else None,
+    )
+
+
+def _build_candidate_babepedia_slugs(query: str) -> list[str]:
+    """Generate likely canonical Babepedia /babe/<Slug> candidates for a name query (e.g. 'Pamela_Anderson')."""
+    cleaned = re.sub(r"\s+", " ", (query or "").strip())
+    if not cleaned or len(cleaned) > 80:
+        return []
+    if not re.fullmatch(r"[A-Za-z0-9 .'\-_]+", cleaned):
+        return []
+
+    words = [w for w in re.split(r"[\s_]+", cleaned) if w]
+    if not words or len(words) > 5:
+        return []
+
+    candidates: list[str] = []
+
+    def _add(slug: str) -> None:
+        if slug and slug not in candidates:
+            candidates.append(slug)
+
+    # Smart title-case keeping surname particles lowercase when middle words (e.g. "Ana_de_Armas")
+    smart_parts: list[str] = []
+    for idx, w in enumerate(words):
+        if idx > 0 and idx < len(words) - 1 and w.lower() in _NAME_PARTICLES:
+            smart_parts.append(w.lower())
+        elif any(ch.isupper() for ch in w[1:]):
+            # Preserve intentional camelCase / McDonald / HotBlockChain
+            smart_parts.append(w[0].upper() + w[1:])
+        else:
+            smart_parts.append(w[:1].upper() + w[1:].lower())
+    _add("_".join(smart_parts))
+
+    # Strict Title_Case fallback (e.g. "Pamela_Anderson" or "Ana_De_Armas")
+    strict_title = "_".join(w[:1].upper() + w[1:].lower() for w in words)
+    _add(strict_title)
+
+    # Exact user-provided casing if mixed case
+    raw_joined = "_".join(words)
+    if raw_joined != raw_joined.lower():
+        _add(raw_joined)
+
+    return candidates[:2]
 
 
 def _parse_thumbshots(container: Any, *, exclude_more_like: bool = True) -> list[ProviderSearchResult]:
@@ -667,7 +756,7 @@ def _parse_thumbshots(container: Any, *, exclude_more_like: bool = True) -> list
     seen_slugs: set[str] = set()
 
     for card in container.select(".thumbshot, .thumbshotsmall"):
-        if exclude_more_like and _is_inside_more_like(card):
+        if _is_excluded_thumbshot(card, exclude_more_like=exclude_more_like):
             continue
 
         link = card.select_one('a[href^="/babe/"]') or card.select_one("a[href]")
@@ -760,24 +849,9 @@ def parse_search_html(
     if soup.select_one("h1#babename") is not None:
         profile = parse_profile_html(html, final_url=final_url)
         if profile is not None:
-            professions = str((profile.raw_metadata.get("info") or {}).get("professions") or "")
-            summary_parts = [p for p in [profile.country, professions] if p]
-            return [
-                ProviderSearchResult(
-                    provider="babepedia",
-                    category="models",
-                    external_id=profile.external_id,
-                    display_name=profile.display_name,
-                    aliases=profile.aliases,
-                    thumbnail_url=profile.avatar_url,
-                    country=profile.country,
-                    summary=" · ".join(summary_parts)[:120] or "Babepedia Profile",
-                    url=f"{BABEPEDIA_BASE_URL}/babe/{quote(profile.external_id, safe='_-')}",
-                    source_urls=profile.source_urls,
-                )
-            ]
+            return [_profile_to_search_result(profile)]
 
-    # Case 2: Search listing scoped strictly to `main#content` (never sidebar Top 25)
+    # Case 2: Search listing scoped strictly to `main#content` (never sidebar/nav/menu blocks)
     main_container = soup.select_one("main#content") or soup
     cards = _parse_thumbshots(main_container, exclude_more_like=True)
     return cards[: max(1, limit)]
@@ -987,6 +1061,20 @@ class BabepediaProvider(MetadataProvider):
                 pass
         return card
 
+    async def _probe_direct_profile(self, query: str) -> ProviderSearchResult | None:
+        """Directly check canonical /babe/<Title_Case_Slug> when Babepedia search misses or falls back."""
+        for slug in _build_candidate_babepedia_slugs(query):
+            try:
+                profile = await self.get_profile(slug)
+            except Exception:
+                continue
+            if profile is None:
+                continue
+            card = _profile_to_search_result(profile)
+            if score_search_result(card, query) > 0.0:
+                return card
+        return None
+
     async def search(
         self,
         name: str,
@@ -1000,14 +1088,67 @@ class BabepediaProvider(MetadataProvider):
         query = (name or "").strip()
         if not query:
             return []
-        html, final_url = await self._fetch_html(
-            BABEPEDIA_SEARCH_URL,
-            params={"search_term_string": query},
+
+        raw_cards: list[ProviderSearchResult] = []
+        try:
+            html, final_url = await self._fetch_html(
+                BABEPEDIA_SEARCH_URL,
+                params={"search_term_string": query},
+            )
+            raw_cards = parse_search_html(html, final_url=final_url, limit=max(limit, 24))
+        except Exception as exc:
+            logger.debug("Babepedia /search/ query failed for '%s': %s", query, exc)
+
+        # Evaluate whether /search/?search_term_string=... returned genuine matches or an unrelated recent/popular fallback
+        scored_initial = [(score_search_result(c, query), idx, c) for idx, c in enumerate(raw_cards)]
+        max_initial_score = max((s for s, _, _ in scored_initial), default=0.0)
+
+        cards: list[ProviderSearchResult] = []
+        seen_slugs: set[str] = set()
+
+        def _append_card(card: ProviderSearchResult) -> None:
+            key = card.external_id.strip().lower()
+            if not key or key in seen_slugs:
+                return
+            seen_slugs.add(key)
+            cards.append(self._apply_cached_profile_meta(card))
+
+        if max_initial_score > 0.0:
+            # Keep genuine search matches; drop unrelated filler cards from large listing pages
+            for s, _, c in sorted(scored_initial, key=lambda t: (-t[0], t[1])):
+                if s > 0.0 or len(scored_initial) <= 4:
+                    _append_card(c)
+
+        # If search did not already produce an exact match (or returned unrelated/empty fallback),
+        # probe canonical /babe/<Title_Case_Slug> directly so well-known profiles like Pamela_Anderson always appear.
+        is_multi_word = len(query.split()) >= 2
+        needs_direct_probe = (
+            max_initial_score == 0.0
+            or (is_multi_word and max_initial_score < 92.0)
+            or (not is_multi_word and max_initial_score < 74.0)
         )
-        cards = [
-            self._apply_cached_profile_meta(c)
-            for c in parse_search_html(html, final_url=final_url, limit=limit)
-        ]
+        if needs_direct_probe:
+            direct_card = await self._probe_direct_profile(query)
+            if direct_card is not None:
+                direct_key = direct_card.external_id.strip().lower()
+                cards = [c for c in cards if c.external_id.strip().lower() != direct_key]
+                seen_slugs.add(direct_key)
+                cards.insert(0, self._apply_cached_profile_meta(direct_card))
+
+        # Secondary path-style search fallback (/search/<query>) if primary /search/?search_term_string= yielded no matches
+        if max_initial_score == 0.0:
+            try:
+                path_url = f"{BABEPEDIA_SEARCH_URL}{quote(query.replace(' ', '+'), safe='+_-')}"
+                alt_html, alt_final = await self._fetch_html(path_url)
+                for c in parse_search_html(alt_html, final_url=alt_final, limit=max(limit, 24)):
+                    if score_search_result(c, query) > 0.0:
+                        _append_card(c)
+            except Exception as exc:
+                logger.debug("Babepedia path search fallback failed for '%s': %s", query, exc)
+
+        # Sort final Babepedia results by relevance descending (preserving original order on ties)
+        cards.sort(key=lambda c: score_search_result(c, query), reverse=True)
+
         if filters is not None:
             cards = [c for c in cards if filters.matches_card(c)]
         return cards[:limit]

@@ -198,6 +198,19 @@ class ProvidersAndDiscoveryTest(unittest.TestCase):
             ) -> dict[str, Any]:
                 seen_tmdb_calls.append((url, dict(headers or {}), dict(params or {})))
                 if url.endswith("/search/person"):
+                    q = str((params or {}).get("query") or "").lower()
+                    if "aria" in q:
+                        return {
+                            "results": [
+                                {
+                                    "id": 1002,
+                                    "name": "Aria Vance",
+                                    "known_for_department": "Acting",
+                                    "profile_path": "/aria.jpg",
+                                    "known_for": [{"title": "Editorial"}],
+                                }
+                            ]
+                        }
                     return {
                         "results": [
                             {

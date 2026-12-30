@@ -1094,11 +1094,26 @@ export function DiscoverView({
 
       {/* Search Mode Heading */}
       {isSearchMode && (
-        <div className="flex items-center justify-between border-b border-zinc-800/80 pb-3 text-xs text-zinc-400">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3 text-xs text-zinc-400">
           <span>
             Search matches for <span className="font-semibold text-white">"{searchQuery}"</span> (
             <span className="font-mono tabular-nums text-zinc-200">{cards.length}</span>)
           </span>
+          {activeFilterCount > 0 && (
+            <div className="flex items-center gap-2 text-[#E5C989]">
+              <span>
+                {activeFilterCount} {activeFilterCount === 1 ? 'filter' : 'filters'} narrowing
+                search
+              </span>
+              <button
+                type="button"
+                onClick={onClearFilters}
+                className="underline decoration-[#D6B46C]/60 underline-offset-2 hover:text-white"
+              >
+                Clear filters
+              </button>
+            </div>
+          )}
         </div>
       )}
 

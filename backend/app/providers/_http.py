@@ -24,6 +24,9 @@ AsyncHtmlRequestFn = Callable[
 ]
 
 USER_AGENT = "Centerfold/0.4.0 (+https://localhost; self-hosted media archive)"
+BROWSER_HTML_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:132.0) Gecko/20100101 Firefox/132.0"
+)
 
 
 async def request_json(
@@ -82,7 +85,7 @@ async def request_html(
         raise ValueError("HTML fetch URL must use http:// or https://.")
 
     merged_headers = {
-        "User-Agent": USER_AGENT,
+        "User-Agent": BROWSER_HTML_USER_AGENT,
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
         **(headers or {}),
