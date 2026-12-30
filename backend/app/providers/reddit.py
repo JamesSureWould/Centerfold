@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import asyncio
+import difflib
 import html
 import logging
+import math
 import re
 import time
 from typing import Any
+from urllib.parse import quote_plus
 
 from app.providers._http import AsyncRequestFn, request_json
 from app.providers.base import (
@@ -34,6 +38,129 @@ _STOP_WORDS = frozenset({
     "Photo", "Shoot", "Editorial", "Cover", "Magazine", "Red Carpet", "Met Gala",
     "Sports Illustrated", "New York", "Los Angeles", "Cannes", "Oscars", "Hollywood",
 })
+
+_SUBREDDIT_NAME_RE = re.compile(r"^[A-Za-z0-9_]{2,32}$")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+
+def sanitize_subreddit_name(raw: str | None) -> str | None:
+    """Validate and clean a subreddit name against Reddit's strict identifier pattern."""
+    if not raw:
+        return None
+    cleaned = raw.strip().removeprefix("/r/").removeprefix("r/").strip("/")
+    if not cleaned or cleaned.lower().startswith("u_"):
+        return None
+    if not _SUBREDDIT_NAME_RE.fullmatch(cleaned):
+        return None
+    return cleaned
+
+
+def build_reddit_search_fallback(name: str) -> dict[str, Any]:
+    """Build a safe, canonical Reddit search fallback source URL for a subject."""
+    clean_name = re.sub(r"\s+", " ", (name or "").strip())
+    query_str = f'"{clean_name}"' if " " in clean_name else clean_name
+    url = f"https://www.reddit.com/search/?q={quote_plus(query_str)}&sort=top&t=all"
+    return {
+        "name": f"Reddit Search: {clean_name}",
+        "query": clean_name,
+        "url": url,
+    }
+
+
+def _compact_alnum(value: str) -> str:
+    return _NON_ALNUM_RE.sub("", (value or "").lower())
+
+
+def _tokenize_name(value: str) -> list[str]:
+    return [tok for tok in _NON_ALNUM_RE.split((value or "").lower()) if len(tok) >= 2]
+
+
+def score_subreddit_match(
+    *,
+    subreddit_name: str,
+    title: str = "",
+    public_description: str = "",
+    subscribers: int = 0,
+    target_name: str,
+    aliases: list[str] | None = None,
+) -> tuple[float, str] | None:
+    """
+    Score how closely a subreddit belongs to a given person name (or alias).
+    Returns (score, human_reason) or None if the subreddit is unrelated.
+    """
+    safe_sub = sanitize_subreddit_name(subreddit_name)
+    if not safe_sub:
+        return None
+
+    sub_compact = _compact_alnum(safe_sub)
+    if len(sub_compact) < 3:
+        return None
+
+    haystack = f"{title} {public_description}".lower()
+    sub_bonus = min(15.0, math.log10(max(int(subscribers or 0), 1) + 1) * 3.0)
+
+    candidates: list[tuple[str, bool]] = [(target_name.strip(), True)]
+    for alias in aliases or []:
+        a = (alias or "").strip()
+        if a and a.lower() != target_name.strip().lower():
+            candidates.append((a, False))
+
+    best_score: float | None = None
+    best_reason = ""
+
+    for cand_text, is_primary in candidates:
+        cand_compact = _compact_alnum(cand_text)
+        cand_tokens = _tokenize_name(cand_text)
+        if len(cand_compact) < 3:
+            continue
+
+        base: float | None = None
+        reason = ""
+
+        # 1. Exact compact name match (e.g. "Ana de Armas" -> r/AnaDeArmas)
+        if sub_compact == cand_compact:
+            base = 100.0 if is_primary else 86.0
+            reason = "Exact name match" if is_primary else f"Exact match for alias '{cand_text}'"
+
+        # 2. Dedicated prefix/suffix match (e.g. r/MiaKhalifaNSFW, r/RealMiaKhalifa, r/MiaKhalifaPics)
+        elif (
+            len(cand_compact) >= 5
+            and (sub_compact.startswith(cand_compact) or sub_compact.endswith(cand_compact))
+            and len(sub_compact) <= len(cand_compact) + 12
+        ):
+            base = 86.0 if is_primary else 74.0
+            reason = "Dedicated subreddit" if is_primary else f"Matches alias '{cand_text}'"
+
+        # 3. Multi-word person: all tokens appear inside subreddit slug (e.g. r/the_ana_de_armas)
+        elif len(cand_tokens) >= 2 and all(tok in sub_compact for tok in cand_tokens):
+            token_len = sum(len(tok) for tok in cand_tokens)
+            if len(sub_compact) <= token_len + 12:
+                base = 78.0 if is_primary else 68.0
+                reason = "Close name match" if is_primary else f"Matches alias '{cand_text}'"
+
+        # 4. High string similarity with shared distinctive token (handles typos/abbreviations)
+        else:
+            ratio = difflib.SequenceMatcher(None, sub_compact, cand_compact).ratio()
+            distinctive_tokens = [t for t in cand_tokens if len(t) >= 4]
+            shares_token = any(t in sub_compact for t in distinctive_tokens)
+            mentions_full_name = cand_text.lower() in haystack and len(cand_text) >= 5
+
+            if ratio >= 0.80 and (shares_token or len(cand_tokens) == 1):
+                base = (64.0 if is_primary else 56.0) + (ratio - 0.80) * 40.0
+                reason = "Close spelling match" if is_primary else f"Similar to alias '{cand_text}'"
+            elif mentions_full_name and shares_token and len(sub_compact) <= len(cand_compact) + 10:
+                base = 62.0 if is_primary else 54.0
+                reason = "Dedicated community"
+
+        if base is not None:
+            total = round(base + sub_bonus, 2)
+            if best_score is None or total > best_score:
+                best_score = total
+                best_reason = reason
+
+    if best_score is None:
+        return None
+    return best_score, best_reason
 
 
 def extract_candidate_name(post_title: str) -> str | None:
@@ -358,3 +485,176 @@ class RedditVisualProvider(MetadataProvider):
             source_urls=list(cached.source_urls),
             raw_metadata={"subreddit": cached.subreddit, "post_title": cached.post_title},
         )
+
+    async def _probe_exact_subreddit(self, slug: str) -> dict[str, Any] | None:
+        safe = sanitize_subreddit_name(slug)
+        if not safe:
+            return None
+        try:
+            data = await self._get(
+                f"https://www.reddit.com/r/{safe}/about.json",
+                params={"raw_json": 1},
+            )
+        except Exception:
+            return None
+        if not isinstance(data, dict) or data.get("kind") != "t5":
+            return None
+        payload = data.get("data")
+        return payload if isinstance(payload, dict) else None
+
+    async def _search_subreddits_raw(self, query: str, limit: int = 15) -> list[dict[str, Any]]:
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return []
+        data = await self._get(
+            "https://www.reddit.com/subreddits/search.json",
+            params={
+                "q": clean_q,
+                "include_over_18": "on",
+                "limit": max(5, min(limit, 25)),
+                "sort": "relevance",
+                "raw_json": 1,
+            },
+        )
+        children = (data.get("data") or {}).get("children") or []
+        out: list[dict[str, Any]] = []
+        for child in children:
+            if isinstance(child, dict) and isinstance(child.get("data"), dict):
+                out.append(child["data"])
+        return out
+
+    async def find_subreddits_for_person(
+        self,
+        name: str,
+        *,
+        aliases: list[str] | None = None,
+        max_subreddits: int = 3,
+    ) -> dict[str, Any]:
+        """
+        Discover up to `max_subreddits` closest public subreddits matching a person's name/aliases,
+        plus a canonical Reddit search fallback source URL.
+        """
+        clean_name = re.sub(r"\s+", " ", (name or "").strip())
+        if not clean_name:
+            return {
+                "subreddits": [],
+                "search_fallback": None,
+                "warnings": [],
+            }
+
+        clean_aliases: list[str] = []
+        seen_alias: set[str] = {clean_name.lower()}
+        for a in aliases or []:
+            val = re.sub(r"\s+", " ", (a or "").strip())
+            if val and val.lower() not in seen_alias and len(val) >= 3:
+                seen_alias.add(val.lower())
+                clean_aliases.append(val)
+            if len(clean_aliases) >= 3:
+                break
+
+        warnings: list[str] = []
+        raw_subs: dict[str, dict[str, Any]] = {}
+
+        # Build direct exact-slug probes (compact + underscored for multi-word names)
+        probe_slugs: list[str] = []
+        compact = _compact_alnum(clean_name)
+        if compact and sanitize_subreddit_name(compact):
+            probe_slugs.append(compact)
+        tokens = _tokenize_name(clean_name)
+        if len(tokens) >= 2:
+            underscored = "_".join(tokens)
+            if underscored != compact and sanitize_subreddit_name(underscored):
+                probe_slugs.append(underscored)
+        if clean_aliases:
+            alias_compact = _compact_alnum(clean_aliases[0])
+            if alias_compact and alias_compact not in probe_slugs and sanitize_subreddit_name(alias_compact):
+                probe_slugs.append(alias_compact)
+
+        # Query Reddit search + exact-slug probes concurrently
+        search_queries = [clean_name]
+        if clean_aliases and len(clean_aliases[0]) >= 4:
+            search_queries.append(clean_aliases[0])
+
+        search_tasks = [self._search_subreddits_raw(q, limit=15) for q in search_queries]
+        probe_tasks = [self._probe_exact_subreddit(slug) for slug in probe_slugs[:3]]
+
+        search_results = await asyncio.gather(*search_tasks, return_exceptions=True)
+        probe_results = await asyncio.gather(*probe_tasks, return_exceptions=True)
+
+        search_failed = False
+        for res in search_results:
+            if isinstance(res, Exception):
+                search_failed = True
+                logger.warning("Reddit subreddit search failed for '%s': %s", clean_name, res)
+                continue
+            for sub_data in res:
+                safe = sanitize_subreddit_name(str(sub_data.get("display_name") or ""))
+                if safe:
+                    raw_subs.setdefault(safe.lower(), sub_data)
+
+        for res in probe_results:
+            if isinstance(res, Exception) or res is None:
+                continue
+            safe = sanitize_subreddit_name(str(res.get("display_name") or ""))
+            if safe:
+                raw_subs[safe.lower()] = res
+
+        if search_failed and not raw_subs:
+            warnings.append("Reddit subreddit search was temporarily unavailable; search fallback is ready.")
+
+        scored: list[dict[str, Any]] = []
+        for sub_data in raw_subs.values():
+            sub_type = str(sub_data.get("subreddit_type") or "public").lower()
+            if sub_type not in ("public", "restricted"):
+                continue
+            if sub_data.get("quarantine") is True:
+                continue
+
+            safe_name = sanitize_subreddit_name(str(sub_data.get("display_name") or ""))
+            if not safe_name:
+                continue
+
+            subscribers = int(sub_data.get("subscribers") or 0)
+            title = html.unescape(str(sub_data.get("title") or "")).strip()
+            public_desc = html.unescape(str(sub_data.get("public_description") or "")).strip()
+
+            scored_pair = score_subreddit_match(
+                subreddit_name=safe_name,
+                title=title,
+                public_description=public_desc,
+                subscribers=subscribers,
+                target_name=clean_name,
+                aliases=clean_aliases,
+            )
+            if scored_pair is None:
+                continue
+
+            match_score, match_reason = scored_pair
+            scored.append(
+                {
+                    "name": safe_name,
+                    "prefixed_name": f"r/{safe_name}",
+                    "url": f"https://www.reddit.com/r/{safe_name}/",
+                    "title": title or f"r/{safe_name}",
+                    "description": public_desc[:220],
+                    "subscribers": subscribers,
+                    "over18": bool(sub_data.get("over18", False)),
+                    "match_reason": match_reason,
+                    "score": match_score,
+                    "recommended": match_score >= 68.0,
+                }
+            )
+
+        scored.sort(key=lambda item: (item["score"], item["subscribers"]), reverse=True)
+        top_matches = scored[: max(1, min(max_subreddits, 5))]
+        if top_matches and not any(m["recommended"] for m in top_matches):
+            top_matches[0]["recommended"] = True
+
+        fallback = build_reddit_search_fallback(clean_name)
+        fallback["recommended"] = len(top_matches) == 0
+
+        return {
+            "subreddits": top_matches,
+            "search_fallback": fallback,
+            "warnings": warnings,
+        }

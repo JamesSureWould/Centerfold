@@ -1,6 +1,7 @@
 export type MediaKind = 'image' | 'video' | 'gif';
 export type MediaTypeFilter = 'all' | 'photos' | 'clips' | 'videos';
 export type MediaSortBy = 'date_added' | 'original_date' | 'random';
+export type MediaViewMode = 'masonry' | 'feed';
 export type LibrarySection = 'people' | 'artists' | 'unsorted';
 export type PeopleSortField = 'name' | 'media_count' | 'updated_at';
 export type SortDirection = 'asc' | 'desc';
@@ -755,3 +756,116 @@ export interface TagsSyncResponse {
   total_links_added: number;
   results: TagSyncSourceResult[];
 }
+
+// ---------------------------------------------------------------------------
+// Subject-First Add Flow: Babepedia + Reddit Auto-Discovery Types
+// ---------------------------------------------------------------------------
+
+export interface SubjectDiscoveryBabepediaCandidate {
+  slug: string;
+  display_name: string;
+  thumbnail_url: string | null;
+  country: string | null;
+  summary: string | null;
+  url: string | null;
+}
+
+export interface SubjectDiscoveryBabepediaMatch {
+  slug: string;
+  display_name: string;
+  profile_url: string | null;
+  avatar_url: string | null;
+  cover_url: string | null;
+  bio: string;
+  birthdate: string | null;
+  country: string | null;
+  aliases: string[];
+  gallery_portraits: string[];
+  gallery_count: number;
+  external_ids: Array<{
+    provider: string;
+    external_id: string;
+    url?: string | null;
+    metadata?: Record<string, unknown>;
+  }>;
+  source_urls: string[];
+}
+
+export interface SubjectDiscoverySubreddit {
+  name: string;
+  prefixed_name: string;
+  url: string;
+  title: string;
+  description: string;
+  subscribers: number;
+  over18: boolean;
+  match_reason: string;
+  score: number;
+  recommended: boolean;
+}
+
+export interface SubjectDiscoveryRedditSearchFallback {
+  name: string;
+  query: string;
+  url: string;
+  recommended: boolean;
+}
+
+export interface SubjectDiscoverySocialSource {
+  source_slug: string;
+  display_name: string;
+  url: string;
+  handle: string | null;
+}
+
+export interface SubjectDiscoveryExistingPerson {
+  id: number;
+  display_name: string;
+  is_followed: boolean;
+}
+
+export interface SubjectDiscoveryPreviewResponse {
+  query: string;
+  resolved_name: string;
+  babepedia: SubjectDiscoveryBabepediaMatch | null;
+  babepedia_candidates: SubjectDiscoveryBabepediaCandidate[];
+  reddit_subreddits: SubjectDiscoverySubreddit[];
+  reddit_search_fallback: SubjectDiscoveryRedditSearchFallback | null;
+  social_sources: SubjectDiscoverySocialSource[];
+  existing_person: SubjectDiscoveryExistingPerson | null;
+  warnings: string[];
+}
+
+export interface SubjectDiscoveryAddPayload {
+  display_name: string;
+  bio?: string;
+  birthdate?: string | null;
+  country?: string | null;
+  aliases?: string[];
+  babepedia_slug?: string | null;
+  babepedia_profile_url?: string | null;
+  avatar_url?: string | null;
+  pull_babepedia: boolean;
+  babepedia_max_items?: number | null;
+  selected_subreddits: string[];
+  include_reddit_search_fallback: boolean;
+  reddit_search_url?: string | null;
+  selected_social_urls: string[];
+  external_ids?: Array<{
+    provider: string;
+    external_id: string;
+    url?: string | null;
+    metadata?: Record<string, unknown>;
+  }>;
+}
+
+export interface SubjectDiscoveryAddResponse {
+  person: Person;
+  created: boolean;
+  merged: boolean;
+  folder_path: string;
+  avatar_imported: boolean;
+  queued_jobs: JobRecord[];
+  staged_sources: DownloadSchedule[];
+}
+

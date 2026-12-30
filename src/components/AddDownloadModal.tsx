@@ -299,7 +299,7 @@ export function AddDownloadModal({
                 className="mt-2 w-full rounded-lg border border-zinc-800 bg-[#09090B] px-3 py-2.5 text-sm text-zinc-100 placeholder:text-zinc-600 focus:border-zinc-600 focus:outline-none"
               />
               <datalist id="centerfold-source-suggestions">
-                <option value="_General" />
+                <option value="Gallery" />
                 {sourceRules.map((r) => (
                   <option key={r.slug} value={r.name} />
                 ))}

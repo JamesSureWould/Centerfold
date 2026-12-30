@@ -1,42 +1,83 @@
 @import "tailwindcss";
 
 @theme {
-  --font-serif-editorial: "Playfair Display", Georgia, serif;
+  --font-serif-editorial: "Bodoni Moda", Georgia, "Times New Roman", serif;
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
 }
 
+:root {
+  --cf-canvas: #08080a;
+  --cf-surface: #111114;
+  --cf-surface-elevated: #17171d;
+  --cf-border: #24242c;
+  --cf-gold: #d6b46c;
+  --cf-gold-bright: #e8cb8b;
+  --cf-crimson: #e11d48;
+}
+
 @layer base {
   html {
-    background-color: #09090b;
-    color: #fafafa;
+    background-color: var(--cf-canvas);
+    color: #f4f4f6;
     font-family: var(--font-sans);
   }
 
-  h1, h2, .font-editorial {
+  h1,
+  h2,
+  .font-editorial {
     font-family: var(--font-serif-editorial);
     text-wrap: balance;
   }
 
-  /* Subtle darkroom scrollbars */
+  /* Glossy obsidian & champagne scrollbars */
   ::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
   ::-webkit-scrollbar-track {
-    background: #09090b;
+    background: #08080a;
   }
   ::-webkit-scrollbar-thumb {
-    background: #27272a;
+    background: #272730;
     border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #3f3f46;
+    background: rgba(214, 180, 108, 0.45);
   }
 }
 
+/* Subtle editorial ambient sheen for top canvas & feature spreads */
+.cf-glossy-canvas {
+  background-color: #08080a;
+  background-image: radial-gradient(
+    ellipse 80% 420px at 50% -120px,
+    rgba(214, 180, 108, 0.065) 0%,
+    rgba(225, 29, 72, 0.03) 48%,
+    transparent 82%
+  );
+}
+
+/* Classic magazine hairline champagne divider */
+.cf-gold-rule {
+  background-image: linear-gradient(
+    90deg,
+    rgba(214, 180, 108, 0.45) 0%,
+    rgba(214, 180, 108, 0.14) 55%,
+    rgba(255, 255, 255, 0.04) 100%
+  );
+}
+
+/* Glossy magazine masthead wordmark */
+.cf-masthead {
+  font-family: var(--font-serif-editorial);
+  letter-spacing: 0.14em;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  *,
+  *::before,
+  *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;

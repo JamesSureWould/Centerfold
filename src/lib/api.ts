@@ -44,6 +44,9 @@ import type {
   SourcesYamlRawResponse,
   SourcesYamlValidationResponse,
   StashPersonScenesResponse,
+  SubjectDiscoveryAddPayload,
+  SubjectDiscoveryAddResponse,
+  SubjectDiscoveryPreviewResponse,
   SystemLayoutResponse,
   TagCount,
   TagDetailResponse,
@@ -607,6 +610,23 @@ export const centerfoldApi = {
     requestJson<TagDetailResponse>(
       `/tags/${encodeURIComponent(tagSlug)}/detail?limit=${limit}`,
     ),
+
+  // Subject-First Add Flow: Babepedia + Reddit Subreddit Auto-Discovery
+  previewSubjectDiscovery: (payload: {
+    name: string;
+    babepedia_slug?: string | null;
+    max_subreddits?: number;
+  }) =>
+    requestJson<SubjectDiscoveryPreviewResponse>('/people/discover-preview', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  addSubjectWithDiscovery: (payload: SubjectDiscoveryAddPayload) =>
+    requestJson<SubjectDiscoveryAddResponse>('/people/discover-add', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
 };
 
 

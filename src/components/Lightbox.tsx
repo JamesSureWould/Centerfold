@@ -83,7 +83,7 @@ export function Lightbox({
     if (!item) return;
     setTargetPersonId(item.person_id ? String(item.person_id) : '');
     setNewPersonName('');
-    setTargetSource(item.source_name || '_General');
+    setTargetSource(item.source_name || 'Gallery');
     setMoveToUnsorted(item.library_section === 'unsorted');
     setConfirmDelete(false);
     setFeedback(null);
@@ -196,7 +196,7 @@ export function Lightbox({
         : {
             person_id: targetPersonId && targetPersonId !== '__new__' ? Number(targetPersonId) : null,
             person_name: targetPersonId === '__new__' ? newPersonName.trim() : null,
-            source_name: targetSource.trim() || '_General',
+            source_name: targetSource.trim() || 'Gallery',
             move_to_unsorted: false,
           };
       if (!payload.move_to_unsorted && !payload.person_id && !payload.person_name) {
@@ -233,15 +233,15 @@ export function Lightbox({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex flex-col bg-[#050507]/96 backdrop-blur-md"
+      className="fixed inset-0 z-50 flex flex-col bg-[#050507]/97 backdrop-blur-md"
       role="dialog"
       aria-modal="true"
       aria-label={`Viewing ${item.filename}`}
     >
       {/* Top Bar */}
-      <div className="flex items-center justify-between gap-4 border-b border-zinc-800/80 px-5 py-3">
+      <div className="flex items-center justify-between gap-4 border-b border-zinc-800/80 bg-[#0A0A0E]/90 px-5 py-3">
         <div className="flex min-w-0 items-center gap-3">
-          <span className="font-mono text-xs tabular-nums text-zinc-400">
+          <span className="font-mono text-xs tabular-nums text-[#E5C989]">
             {currentIndex + 1} / {items.length}
           </span>
           <span aria-hidden="true" className="text-zinc-700">/</span>
@@ -254,7 +254,7 @@ export function Lightbox({
               <button
                 type="button"
                 onClick={togglePlayPause}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-[#111114] text-zinc-300 transition-colors hover:border-[#D6B46C]/50 hover:text-white"
                 aria-label={paused ? 'Play video (Space)' : 'Pause video (Space)'}
                 title="Play / Pause (Space)"
               >
@@ -263,7 +263,7 @@ export function Lightbox({
               <button
                 type="button"
                 onClick={toggleMute}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white"
+                className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-[#111114] text-zinc-300 transition-colors hover:border-[#D6B46C]/50 hover:text-white"
                 aria-label={muted ? 'Unmute video (M)' : 'Mute video (M)'}
                 title="Mute / Unmute (M)"
               >
@@ -277,8 +277,8 @@ export function Lightbox({
             onClick={() => void onToggleFavorite(item)}
             className={`inline-flex h-9 w-9 items-center justify-center rounded-lg border transition-colors ${
               item.is_favorite
-                ? 'border-rose-600/60 bg-rose-600/15 text-rose-400'
-                : 'border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                ? 'border-[#E11D48]/60 bg-[#E11D48]/15 text-rose-400'
+                : 'border-zinc-800 bg-[#111114] text-zinc-300 hover:border-[#D6B46C]/50 hover:text-white'
             }`}
             aria-label="Toggle favorite (F)"
             title="Favorite (F)"
@@ -291,8 +291,8 @@ export function Lightbox({
             onClick={() => setDrawerOpen((prev) => !prev)}
             className={`inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-lg border px-3 text-xs font-medium transition-colors ${
               drawerOpen
-                ? 'border-zinc-600 bg-zinc-800 text-white'
-                : 'border-zinc-800 text-zinc-300 hover:border-zinc-700 hover:text-white'
+                ? 'border-[#D6B46C]/55 bg-[#D6B46C]/15 text-[#E5C989]'
+                : 'border-zinc-800 bg-[#111114] text-zinc-300 hover:border-[#D6B46C]/45 hover:text-white'
             }`}
             aria-label="Toggle metadata drawer"
           >
@@ -303,7 +303,7 @@ export function Lightbox({
           <button
             type="button"
             onClick={onClose}
-            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-[#111114] text-zinc-300 transition-colors hover:border-[#D6B46C]/50 hover:text-white"
             aria-label="Close lightbox (Esc)"
             title="Close (Esc)"
           >
@@ -320,7 +320,7 @@ export function Lightbox({
             <button
               type="button"
               onClick={() => onNavigate(currentIndex - 1)}
-              className="absolute top-1/2 left-4 z-10 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-zinc-800 bg-black/70 text-zinc-200 transition-colors hover:border-zinc-600 hover:text-white"
+              className="absolute top-1/2 left-4 z-10 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-zinc-800 bg-[#08080A]/80 text-zinc-200 backdrop-blur-md transition-colors hover:border-[#D6B46C]/60 hover:text-white"
               aria-label="Previous item (Left Arrow)"
             >
               <ChevronLeft className="h-5 w-5" />
@@ -337,7 +337,7 @@ export function Lightbox({
               muted={muted}
               onPlay={() => setPaused(false)}
               onPause={() => setPaused(true)}
-              className="max-h-full max-w-full rounded-xl object-contain"
+              className="max-h-full max-w-full rounded-xl object-contain shadow-2xl shadow-black/80"
             />
           ) : (
             <img
@@ -345,7 +345,7 @@ export function Lightbox({
               src={item.stream_url}
               alt={item.filename}
               referrerPolicy="no-referrer"
-              className="max-h-full max-w-full rounded-xl object-contain"
+              className="max-h-full max-w-full rounded-xl object-contain shadow-2xl shadow-black/80"
             />
           )}
 
@@ -353,7 +353,7 @@ export function Lightbox({
             <button
               type="button"
               onClick={() => onNavigate(currentIndex + 1)}
-              className="absolute top-1/2 right-4 z-10 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-zinc-800 bg-black/70 text-zinc-200 transition-colors hover:border-zinc-600 hover:text-white"
+              className="absolute top-1/2 right-4 z-10 inline-flex h-11 w-11 -translate-y-1/2 items-center justify-center rounded-full border border-zinc-800 bg-[#08080A]/80 text-zinc-200 backdrop-blur-md transition-colors hover:border-[#D6B46C]/60 hover:text-white"
               aria-label="Next item (Right Arrow)"
             >
               <ChevronRight className="h-5 w-5" />
@@ -363,7 +363,7 @@ export function Lightbox({
 
         {/* Metadata & Triage Drawer */}
         {drawerOpen && (
-          <aside className="flex w-full max-w-sm shrink-0 flex-col justify-between overflow-y-auto border-l border-zinc-800/90 bg-[#101013] p-6">
+          <aside className="flex w-full max-w-sm shrink-0 flex-col justify-between overflow-y-auto border-l border-zinc-800/90 bg-[#0D0D11] p-6">
             <div className="space-y-6">
               {error && (
                 <div className="rounded-lg border border-rose-500/40 bg-rose-950/40 px-3.5 py-2.5 text-xs text-rose-200">
@@ -552,7 +552,7 @@ export function Lightbox({
                         type="text"
                         value={targetSource}
                         onChange={(e) => setTargetSource(e.target.value)}
-                        placeholder="e.g. Playboy, Vogue, or _General"
+                        placeholder="e.g. Playboy, Vogue, or Gallery"
                         className="mt-1 w-full rounded-lg border border-zinc-800 bg-[#09090B] px-3 py-2 text-xs text-zinc-100 placeholder:text-zinc-600 focus:border-rose-600 focus:outline-none"
                       />
                     </div>

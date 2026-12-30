@@ -3,6 +3,8 @@ import {
   ArrowUpNarrowWide,
   ChevronLeft,
   ChevronRight,
+  LayoutGrid,
+  Rows3,
   Search,
   Shuffle,
 } from 'lucide-react';
@@ -10,10 +12,12 @@ import type {
   MediaItem,
   MediaSortBy,
   MediaTypeFilter,
+  MediaViewMode,
   SortDirection,
   TagCount,
 } from '../types/centerfold';
 import { MasonryGrid } from './MasonryGrid';
+import { MediaCardFeed } from './MediaCardFeed';
 
 export type FeedScope = 'all' | 'favorites' | 'artists' | 'unsorted';
 
@@ -30,6 +34,7 @@ interface FeedViewProps {
   searchQuery: string;
   sortBy: MediaSortBy;
   sortDir: SortDirection;
+  viewMode: MediaViewMode;
   tags: TagCount[];
   onScopeChange: (scope: FeedScope) => void;
   onMediaTypeChange: (mediaType: MediaTypeFilter) => void;
@@ -38,6 +43,7 @@ interface FeedViewProps {
   onSortByChange: (sortBy: MediaSortBy) => void;
   onSortDirToggle: () => void;
   onReshuffle: () => void;
+  onViewModeChange: (mode: MediaViewMode) => void;
   onPageChange: (page: number) => void;
   onOpenLightbox: (index: number) => void;
   onToggleFavorite: (item: MediaItem) => Promise<void>;
@@ -57,6 +63,7 @@ export function FeedView({
   searchQuery,
   sortBy,
   sortDir,
+  viewMode,
   tags,
   onScopeChange,
   onMediaTypeChange,
@@ -65,6 +72,7 @@ export function FeedView({
   onSortByChange,
   onSortDirToggle,
   onReshuffle,
+  onViewModeChange,
   onPageChange,
   onOpenLightbox,
   onToggleFavorite,
@@ -73,28 +81,38 @@ export function FeedView({
   const isUnsorted = mode === 'unsorted';
 
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <section className="flex flex-col justify-between gap-4 border-b border-zinc-800/80 pb-6 sm:flex-row sm:items-end">
-        <div>
-          <h1 className="font-editorial text-3xl font-semibold tracking-tight text-white sm:text-4xl">
-            {isUnsorted ? 'Unsorted Triage' : 'Media Feed'}
-          </h1>
-          <p className="mt-1.5 text-sm text-zinc-400">
-            {isUnsorted
-              ? 'Unattributed files in /data/_Unsorted/. Open any item in the Lightbox to reassign its Subject and Source and move it cleanly into /data/People/.'
-              : 'Browse cached thumbnails and looping video previews across your entire library. Click any tile for keyboard-driven Lightbox inspection.'}
-          </p>
-        </div>
+    <div className="space-y-7">
+      {/* Magazine Section Masthead */}
+      <section className="space-y-4">
+        <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+          <div>
+            <p className="font-editorial text-xs italic tracking-wide text-[#D6B46C]">
+              {isUnsorted ? 'Inbox Triage' : 'The Collection'}
+            </p>
+            <h1 className="font-editorial mt-0.5 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+              {isUnsorted ? 'Unsorted Queue' : 'Media Feed'}
+            </h1>
+            <p className="mt-1.5 max-w-2xl text-sm text-zinc-400">
+              {isUnsorted
+                ? 'Unattributed files waiting in /data/_Unsorted/. Open any item to assign its Subject and Source.'
+                : 'Browse high-res photography, looping clips, and videos across your archive.'}
+            </p>
+          </div>
 
-        <span className="font-mono text-xs tabular-nums text-zinc-400">{total} items</span>
+          <div className="flex shrink-0 items-center gap-3">
+            <span className="font-mono text-xs tabular-nums text-[#D6B46C]/90">
+              {total.toLocaleString()} {total === 1 ? 'item' : 'items'}
+            </span>
+          </div>
+        </div>
+        <div className="cf-gold-rule h-px w-full" aria-hidden="true" />
       </section>
 
-      {/* Filter Toolbar */}
+      {/* Filter, Sort & View Mode Toolbar */}
       <section className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
           {!isUnsorted && (
-            <div className="flex items-center gap-1 rounded-lg border border-zinc-800/80 bg-[#121215] p-1">
+            <div className="flex items-center gap-1 rounded-lg border border-zinc-800/85 bg-[#111114] p-1">
               {(
                 [
                   { id: 'all', label: 'All' },
@@ -108,7 +126,9 @@ export function FeedView({
                   type="button"
                   onClick={() => onScopeChange(tab.id)}
                   className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                    scope === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                    scope === tab.id
+                      ? 'bg-[#1C1C23] text-[#F5E4BC] ring-1 ring-[#D6B46C]/35'
+                      : 'text-zinc-400 hover:text-zinc-100'
                   }`}
                 >
                   {tab.label}
@@ -117,7 +137,7 @@ export function FeedView({
             </div>
           )}
 
-          <div className="flex items-center gap-1 rounded-lg border border-zinc-800/80 bg-[#121215] p-1">
+          <div className="flex items-center gap-1 rounded-lg border border-zinc-800/85 bg-[#111114] p-1">
             {(
               [
                 { id: 'all', label: 'All' },
@@ -131,7 +151,9 @@ export function FeedView({
                 type="button"
                 onClick={() => onMediaTypeChange(tab.id)}
                 className={`whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                  mediaType === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
+                  mediaType === tab.id
+                    ? 'bg-[#1C1C23] text-white ring-1 ring-zinc-700'
+                    : 'text-zinc-400 hover:text-zinc-100'
                 }`}
               >
                 {tab.label}
@@ -144,7 +166,7 @@ export function FeedView({
               aria-label="Filter by tag"
               value={selectedTag}
               onChange={(e) => onTagChange(e.target.value)}
-              className="rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs text-zinc-200 focus:border-rose-600 focus:outline-none"
+              className="rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-200 focus:border-[#D6B46C] focus:outline-none"
             >
               <option value="">All Tags</option>
               {tags.map((t) => (
@@ -156,24 +178,26 @@ export function FeedView({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="relative min-w-[220px] flex-1 sm:flex-initial">
-            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+        <div className="flex flex-wrap items-center gap-2.5">
+          {/* Local Search Filter (mirrors top masthead search on mobile / narrow screens) */}
+          <div className="relative min-w-[190px] flex-1 sm:flex-initial lg:hidden">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-zinc-500" />
             <input
               type="search"
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder="Filter filename, subject, source..."
-              className="w-full rounded-lg border border-zinc-800 bg-[#121215] py-2 pr-3 pl-9 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-rose-600 focus:outline-none"
+              className="w-full rounded-lg border border-zinc-800 bg-[#111114] py-2 pr-3 pl-8 text-xs text-zinc-100 placeholder:text-zinc-500 focus:border-[#D6B46C] focus:outline-none"
             />
           </div>
 
+          {/* Sort Controls */}
           <div className="flex items-center gap-1.5">
             <select
               aria-label="Sort media"
               value={sortBy}
               onChange={(e) => onSortByChange(e.target.value as MediaSortBy)}
-              className="rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs text-zinc-200 focus:border-rose-600 focus:outline-none"
+              className="rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs text-zinc-200 focus:border-[#D6B46C] focus:outline-none"
             >
               <option value="date_added">Sort: Date Added</option>
               <option value="original_date">Sort: Original Date</option>
@@ -184,7 +208,7 @@ export function FeedView({
               <button
                 type="button"
                 onClick={onReshuffle}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-600/60 bg-rose-600/15 px-3 py-2 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-600/25"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-500/50 bg-rose-600/15 px-3 py-2 text-xs font-medium text-rose-300 transition-colors hover:bg-rose-600/25"
               >
                 <Shuffle className="h-3.5 w-3.5" />
                 Reshuffle
@@ -194,27 +218,89 @@ export function FeedView({
                 type="button"
                 onClick={onSortDirToggle}
                 title={sortDir === 'desc' ? 'Showing newest first' : 'Showing oldest first'}
-                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white"
+                className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-[#D6B46C]/45 hover:text-white"
               >
                 {sortDir === 'desc' ? (
-                  <ArrowDownWideNarrow className="h-3.5 w-3.5 text-zinc-400" />
+                  <ArrowDownWideNarrow className="h-3.5 w-3.5 text-[#D6B46C]" />
                 ) : (
-                  <ArrowUpNarrowWide className="h-3.5 w-3.5 text-zinc-400" />
+                  <ArrowUpNarrowWide className="h-3.5 w-3.5 text-[#D6B46C]" />
                 )}
                 {sortDir === 'desc' ? 'Newest' : 'Oldest'}
               </button>
             )}
           </div>
+
+          {/* Switchable Masonry Wall / Reddit-Style Card Feed */}
+          <div
+            className="flex items-center gap-1 rounded-lg border border-zinc-800/85 bg-[#111114] p-1"
+            role="group"
+            aria-label="Layout view"
+          >
+            <button
+              type="button"
+              onClick={() => onViewModeChange('masonry')}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                viewMode === 'masonry'
+                  ? 'bg-[#1C1C23] text-[#F5E4BC] ring-1 ring-[#D6B46C]/35'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+              aria-pressed={viewMode === 'masonry'}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              Masonry
+            </button>
+            <button
+              type="button"
+              onClick={() => onViewModeChange('feed')}
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-2.5 py-1.5 text-xs font-medium transition-colors ${
+                viewMode === 'feed'
+                  ? 'bg-[#1C1C23] text-[#F5E4BC] ring-1 ring-[#D6B46C]/35'
+                  : 'text-zinc-400 hover:text-zinc-100'
+              }`}
+              aria-pressed={viewMode === 'feed'}
+            >
+              <Rows3 className="h-3.5 w-3.5" />
+              Card Feed
+            </button>
+          </div>
         </div>
       </section>
 
-      {/* Masonry Grid */}
+      {/* Media Canvas: Masonry Wall or Reddit-Style Card Feed */}
       {loading ? (
-        <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-          {[1, 2, 3, 4].map((n) => (
-            <div key={n} className="aspect-[3/4] animate-pulse rounded-2xl border border-zinc-800 bg-[#121215]" />
-          ))}
-        </div>
+        viewMode === 'feed' ? (
+          <div className="mx-auto max-w-3xl space-y-6">
+            {[1, 2, 3].map((n) => (
+              <div
+                key={n}
+                className="aspect-[4/3] animate-pulse rounded-xl border border-zinc-800/80 bg-[#111114]"
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+            {[1, 2, 3, 4].map((n) => (
+              <div
+                key={n}
+                className="aspect-[3/4] animate-pulse rounded-xl border border-zinc-800/80 bg-[#111114]"
+              />
+            ))}
+          </div>
+        )
+      ) : viewMode === 'feed' ? (
+        <MediaCardFeed
+          items={items}
+          onOpenLightbox={onOpenLightbox}
+          onToggleFavorite={onToggleFavorite}
+          onSelectPerson={onSelectPerson}
+          onSelectTag={!isUnsorted ? onTagChange : undefined}
+          emptyTitle={isUnsorted ? 'Unsorted queue is clear' : 'No media matches these filters'}
+          emptyMessage={
+            isUnsorted
+              ? 'All files under /data/_Unsorted/ have been triaged into subject folders.'
+              : 'Try clearing your active tag, search, or media type filters, or run a library scan in Settings.'
+          }
+        />
       ) : (
         <MasonryGrid
           items={items}
@@ -234,14 +320,14 @@ export function FeedView({
       {totalPages > 1 && (
         <div className="flex items-center justify-between border-t border-zinc-800/80 pt-6 text-xs text-zinc-400">
           <span className="font-mono tabular-nums">
-            Page {page} of {totalPages} ({total} total)
+            Page {page} of {totalPages} ({total.toLocaleString()} total)
           </span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={page <= 1}
               onClick={() => onPageChange(page - 1)}
-              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-3 py-1.5 text-zinc-200 hover:bg-zinc-900 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#111114] px-3 py-1.5 text-zinc-200 transition-colors hover:border-[#D6B46C]/45 hover:text-white disabled:opacity-40"
             >
               <ChevronLeft className="h-3.5 w-3.5" />
               Previous
@@ -250,7 +336,7 @@ export function FeedView({
               type="button"
               disabled={page >= totalPages}
               onClick={() => onPageChange(page + 1)}
-              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 px-3 py-1.5 text-zinc-200 hover:bg-zinc-900 disabled:opacity-40"
+              className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#111114] px-3 py-1.5 text-zinc-200 transition-colors hover:border-[#D6B46C]/45 hover:text-white disabled:opacity-40"
             >
               Next
               <ChevronRight className="h-3.5 w-3.5" />

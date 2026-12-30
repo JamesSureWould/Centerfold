@@ -82,6 +82,6 @@ class ClassificationPipeline:
             stage="unclassified",
             confidence=0.0,
             matched_rule=None,
-            matched_reason="No Stage 1 rule matched; routed to _General or _Unsorted",
+            matched_reason="No Stage 1 rule matched; routed to Gallery or _Unsorted",
             clean_filename=build_clean_filename(item.filename, None),
         )

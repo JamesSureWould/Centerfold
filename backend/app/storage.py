@@ -191,10 +191,10 @@ class StorageManager:
         Compute the strict /media destination path according to Centerfold invariants:
           - Identified person + known source:
               /media/People/<Person Name>/<Source Name>/<filename>
-          - Identified person + unknown source (image):
-              /media/People/<Person Name>/_General/Photos/<filename>
-          - Identified person + unknown source (video/GIF):
-              /media/People/<Person Name>/_General/Clips/<filename>
+          - Identified person + default/unknown source (image):
+              /media/People/<Person Name>/Gallery/Photos/<filename>
+          - Identified person + default/unknown source (video/GIF):
+              /media/People/<Person Name>/Gallery/Clips/<filename>
           - Unattributed media:
               /media/_Unsorted/<filename>
         """
@@ -203,11 +203,12 @@ class StorageManager:
 
         if person_name and person_name.strip():
             safe_person = sanitize_path_segment(person_name, fallback="Unknown Person")
-            if source_name and source_name.strip():
-                safe_source = sanitize_path_segment(source_name, fallback="_General")
+            cleaned_source = (source_name or "").strip()
+            if cleaned_source and cleaned_source.lower() not in ("_general", "gallery"):
+                safe_source = sanitize_path_segment(cleaned_source, fallback="Gallery")
                 return safe_resolve(self.people_dir, safe_person, safe_source, safe_file)
-            general_leaf = "Photos" if kind == "image" else "Clips"
-            return safe_resolve(self.people_dir, safe_person, "_General", general_leaf, safe_file)
+            gallery_leaf = "Photos" if kind == "image" else "Clips"
+            return safe_resolve(self.people_dir, safe_person, "Gallery", gallery_leaf, safe_file)
 
         return safe_resolve(self.unsorted_dir, safe_file)
 

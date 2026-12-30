@@ -725,4 +725,112 @@ class LibraryPreferencesOut(BaseModel):
     updated_at: str | None = None
 
 
+# ---------------------------------------------------------------------------
+# Subject-First Add Flow: Babepedia + Reddit Auto-Discovery Schemas
+# ---------------------------------------------------------------------------
+
+class SubjectDiscoveryPreviewRequest(BaseModel):
+    name: str = Field(..., min_length=1, max_length=160)
+    babepedia_slug: str | None = Field(default=None, max_length=120)
+    max_subreddits: int = Field(default=3, ge=1, le=5)
+
+
+class SubjectDiscoveryBabepediaCandidateOut(BaseModel):
+    slug: str
+    display_name: str
+    thumbnail_url: str | None = None
+    country: str | None = None
+    summary: str | None = None
+    url: str | None = None
+
+
+class SubjectDiscoveryBabepediaMatchOut(BaseModel):
+    slug: str
+    display_name: str
+    profile_url: str | None = None
+    avatar_url: str | None = None
+    cover_url: str | None = None
+    bio: str = ""
+    birthdate: str | None = None
+    country: str | None = None
+    aliases: list[str] = Field(default_factory=list)
+    gallery_portraits: list[str] = Field(default_factory=list)
+    gallery_count: int = 0
+    external_ids: list[dict[str, Any]] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+
+
+class SubjectDiscoverySubredditOut(BaseModel):
+    name: str
+    prefixed_name: str
+    url: str
+    title: str
+    description: str = ""
+    subscribers: int = 0
+    over18: bool = False
+    match_reason: str
+    score: float = 0.0
+    recommended: bool = True
+
+
+class SubjectDiscoveryRedditSearchFallbackOut(BaseModel):
+    name: str
+    query: str
+    url: str
+    recommended: bool = False
+
+
+class SubjectDiscoverySocialSourceOut(BaseModel):
+    source_slug: str
+    display_name: str
+    url: str
+    handle: str | None = None
+
+
+class SubjectDiscoveryExistingPersonOut(BaseModel):
+    id: int
+    display_name: str
+    is_followed: bool = False
+
+
+class SubjectDiscoveryPreviewOut(BaseModel):
+    query: str
+    resolved_name: str
+    babepedia: SubjectDiscoveryBabepediaMatchOut | None = None
+    babepedia_candidates: list[SubjectDiscoveryBabepediaCandidateOut] = Field(default_factory=list)
+    reddit_subreddits: list[SubjectDiscoverySubredditOut] = Field(default_factory=list)
+    reddit_search_fallback: SubjectDiscoveryRedditSearchFallbackOut | None = None
+    social_sources: list[SubjectDiscoverySocialSourceOut] = Field(default_factory=list)
+    existing_person: SubjectDiscoveryExistingPersonOut | None = None
+    warnings: list[str] = Field(default_factory=list)
+
+
+class SubjectDiscoveryAddRequest(BaseModel):
+    display_name: str = Field(..., min_length=1, max_length=160)
+    bio: str = Field(default="", max_length=8000)
+    birthdate: str | None = Field(default=None, max_length=32)
+    country: str | None = Field(default=None, max_length=80)
+    aliases: list[str] = Field(default_factory=list, max_length=40)
+    babepedia_slug: str | None = Field(default=None, max_length=120)
+    babepedia_profile_url: str | None = Field(default=None, max_length=1024)
+    avatar_url: str | None = Field(default=None, max_length=2048)
+    pull_babepedia: bool = True
+    babepedia_max_items: int | None = Field(default=None, ge=0, le=10000)
+    selected_subreddits: list[str] = Field(default_factory=list, max_length=10)
+    include_reddit_search_fallback: bool = False
+    reddit_search_url: str | None = Field(default=None, max_length=1024)
+    selected_social_urls: list[str] = Field(default_factory=list, max_length=20)
+    external_ids: list[ExternalIdCreate] = Field(default_factory=list, max_length=30)
+
+
+class SubjectDiscoveryAddOut(BaseModel):
+    person: PersonOut
+    created: bool
+    merged: bool
+    folder_path: str
+    avatar_imported: bool
+    queued_jobs: list[JobOut] = Field(default_factory=list)
+    staged_sources: list[DownloadScheduleOut] = Field(default_factory=list)
+
+
 

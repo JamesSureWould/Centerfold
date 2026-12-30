@@ -66,6 +66,54 @@ class Database:
             existing_versions.add("005_job_max_items")
             applied_now.append("005_job_max_items")
 
+        # Safe, idempotent migration: rename legacy '_General' source to 'Gallery' without wiping data.
+        sources_cols = self._table_columns(conn, "sources")
+        if sources_cols:
+            legacy_rows = conn.execute(
+                "SELECT id FROM sources WHERE LOWER(name) = '_general' OR LOWER(slug) = '_general'"
+            ).fetchall()
+            gallery_row = conn.execute(
+                "SELECT id FROM sources WHERE LOWER(name) = 'gallery' OR LOWER(slug) = 'gallery' LIMIT 1"
+            ).fetchone()
+
+            if legacy_rows:
+                if gallery_row is not None:
+                    gallery_id = int(gallery_row["id"])
+                    conn.execute(
+                        "UPDATE sources SET name = ?, slug = ?, category = ? WHERE id = ?",
+                        ("Gallery", "gallery", "general", gallery_id),
+                    )
+                    for legacy in legacy_rows:
+                        legacy_id = int(legacy["id"])
+                        if legacy_id == gallery_id:
+                            continue
+                        conn.execute(
+                            "UPDATE media_items SET source_id = ? WHERE source_id = ?",
+                            (gallery_id, legacy_id),
+                        )
+                        conn.execute("DELETE FROM sources WHERE id = ?", (legacy_id,))
+                else:
+                    primary_id = int(legacy_rows[0]["id"])
+                    conn.execute(
+                        "UPDATE sources SET name = ?, slug = ?, category = ? WHERE id = ?",
+                        ("Gallery", "gallery", "general", primary_id),
+                    )
+                    for duplicate in legacy_rows[1:]:
+                        dup_id = int(duplicate["id"])
+                        conn.execute(
+                            "UPDATE media_items SET source_id = ? WHERE source_id = ?",
+                            (primary_id, dup_id),
+                        )
+                        conn.execute("DELETE FROM sources WHERE id = ?", (dup_id,))
+
+        if "006_rename_general_to_gallery" not in existing_versions:
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+                ("006_rename_general_to_gallery",),
+            )
+            existing_versions.add("006_rename_general_to_gallery")
+            applied_now.append("006_rename_general_to_gallery")
+
     def run_migrations(self, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
         """Apply any pending numbered *.sql migrations atomically and return applied versions."""
         applied_now: list[str] = []

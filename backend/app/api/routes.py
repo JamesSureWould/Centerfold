@@ -59,6 +59,10 @@ from app.api.schemas import (
     SourcesYamlRawOut,
     SourcesYamlValidationOut,
     StashPersonScenesOut,
+    SubjectDiscoveryAddOut,
+    SubjectDiscoveryAddRequest,
+    SubjectDiscoveryPreviewOut,
+    SubjectDiscoveryPreviewRequest,
     TagCountOut,
     TagDetailOut,
     TagsSyncOut,
@@ -385,6 +389,65 @@ async def create_person(payload: PersonCreate, request: Request) -> dict[str, An
     return person
 
 
+@router.post("/people/discover-preview", response_model=SubjectDiscoveryPreviewOut)
+async def preview_subject_discovery(
+    payload: SubjectDiscoveryPreviewRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """
+    Search Babepedia and Reddit concurrently for a person name so the user can review
+    matched profile metadata, portraits, up to 3 closest subreddits (+ search fallback),
+    and social handles before confirming creation.
+    """
+    discovery: DiscoveryService = _state(request).discovery
+    try:
+        return await discovery.lookup_subject_enrichment(
+            name=payload.name,
+            babepedia_slug=payload.babepedia_slug,
+            max_subreddits=payload.max_subreddits,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
+@router.post(
+    "/people/discover-add",
+    response_model=SubjectDiscoveryAddOut,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_subject_with_discovery(
+    payload: SubjectDiscoveryAddRequest,
+    request: Request,
+) -> dict[str, Any]:
+    """
+    Create or enrich a subject from the discovery preview:
+      - Saves profile, aliases, and external IDs
+      - Immediately imports cover portrait into Gallery/Photos and queues Babepedia gallery-dl download
+      - Stages selected Reddit subreddits, optional search fallback, and social links as ready-to-run sources
+    """
+    discovery: DiscoveryService = _state(request).discovery
+    try:
+        return await discovery.provision_subject_with_discovery(
+            display_name=payload.display_name,
+            bio=payload.bio,
+            birthdate=payload.birthdate,
+            country=payload.country,
+            aliases=payload.aliases,
+            babepedia_slug=payload.babepedia_slug,
+            babepedia_profile_url=payload.babepedia_profile_url,
+            avatar_url=payload.avatar_url,
+            pull_babepedia=payload.pull_babepedia,
+            babepedia_max_items=payload.babepedia_max_items,
+            selected_subreddits=payload.selected_subreddits,
+            include_reddit_search_fallback=payload.include_reddit_search_fallback,
+            reddit_search_url=payload.reddit_search_url,
+            selected_social_urls=payload.selected_social_urls,
+            external_ids=[ext.model_dump() for ext in payload.external_ids],
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
+
+
 @router.get("/people/{person_id}", response_model=PersonOut)
 async def get_person(person_id: int, request: Request) -> dict[str, Any]:
     st = _state(request)
@@ -659,7 +722,7 @@ async def reassign_media(
 ) -> dict[str, Any]:
     """
     Reassign a media item to a Person/Source (or _Unsorted).
-    Physically moves the file into /media/People/<Name>/<Source>/ (or _General/Photos|Clips) and updates DB.
+    Physically moves the file into /media/People/<Name>/<Source>/ (or Gallery/Photos|Clips) and updates DB.
     """
     st = _state(request)
     media_repo: MediaRepository = st.media_repo

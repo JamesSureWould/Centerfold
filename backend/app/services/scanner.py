@@ -123,9 +123,10 @@ class LibraryScanner:
         """
         Interpret a /media-relative POSIX path according to Centerfold's strict layout:
           - People/<Person>/<Source>/...             -> person=<Person>, source=<Source>
-          - People/<Person>/_General/Photos/...      -> person=<Person>, source="_General"
-          - People/<Person>/_General/Clips/...       -> person=<Person>, source="_General"
-          - People/<Person>/<file>                   -> person=<Person>, source="_General"
+          - People/<Person>/Gallery/Photos/...       -> person=<Person>, source="Gallery"
+          - People/<Person>/Gallery/Clips/...        -> person=<Person>, source="Gallery"
+          - People/<Person>/_General/... (legacy)    -> person=<Person>, source="Gallery"
+          - People/<Person>/<file>                   -> person=<Person>, source="Gallery"
           - Artists/<Artist>/...                     -> section='artists', artist=<Artist>
           - _Unsorted/...                            -> section='unsorted'
           - _Inbox/...                               -> None (always skipped)
@@ -150,19 +151,19 @@ class LibraryScanner:
                 return ParsedMediaLocation(
                     library_section="people",
                     person_name=person_name,
-                    source_name="_General",
+                    source_name="Gallery",
                 )
             subfolder = parts[2].strip()
-            if subfolder == "_General":
+            if subfolder.lower() in ("gallery", "_general"):
                 return ParsedMediaLocation(
                     library_section="people",
                     person_name=person_name,
-                    source_name="_General",
+                    source_name="Gallery",
                 )
             return ParsedMediaLocation(
                 library_section="people",
                 person_name=person_name,
-                source_name=subfolder or "_General",
+                source_name=subfolder or "Gallery",
             )
 
         if top == "Artists":

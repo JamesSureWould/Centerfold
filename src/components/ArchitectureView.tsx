@@ -114,8 +114,8 @@ export function ArchitectureView({ health, layout, backendConnected }: Architect
           </p>
           <ul className="mt-4 space-y-1.5 border-t border-zinc-800/80 pt-4 font-mono text-xs text-zinc-300">
             <li>People/&lt;Person&gt;/&lt;Source&gt;/</li>
-            <li>People/&lt;Person&gt;/_General/Photos/</li>
-            <li>People/&lt;Person&gt;/_General/Clips/</li>
+            <li>People/&lt;Person&gt;/Gallery/Photos/</li>
+            <li>People/&lt;Person&gt;/Gallery/Clips/</li>
             <li>Artists/</li>
             <li>_Unsorted/ &amp; _Inbox/&lt;job_id&gt;/</li>
           </ul>

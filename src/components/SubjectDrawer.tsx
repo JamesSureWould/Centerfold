@@ -227,12 +227,12 @@ export function SubjectDrawer({
                 <span className="break-all text-zinc-200">/data/People/{safeFolder}/&lt;Source Name&gt;/</span>
               </div>
               <div className="flex flex-col gap-0.5 pt-1">
-                <span className="text-zinc-500">Unknown Source Photos</span>
-                <span className="break-all text-zinc-300">/data/People/{safeFolder}/_General/Photos/</span>
+                <span className="text-zinc-500">Gallery Photos</span>
+                <span className="break-all text-zinc-300">/data/People/{safeFolder}/Gallery/Photos/</span>
               </div>
               <div className="flex flex-col gap-0.5 pt-1">
-                <span className="text-zinc-500">Unknown Source Videos &amp; GIFs</span>
-                <span className="break-all text-zinc-300">/data/People/{safeFolder}/_General/Clips/</span>
+                <span className="text-zinc-500">Gallery Videos &amp; GIFs</span>
+                <span className="break-all text-zinc-300">/data/People/{safeFolder}/Gallery/Clips/</span>
               </div>
             </div>
           </section>

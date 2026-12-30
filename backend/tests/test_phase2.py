@@ -80,7 +80,7 @@ class Phase2GalleryAndActionsTest(unittest.TestCase):
         pam = self.people.list_people_paginated(search="Pamela")["items"][0]
         sources = self.people.get_person_sources(pam["id"])
         source_map = {s["name"]: s["count"] for s in sources}
-        self.assertEqual(source_map, {"Playboy": 1, "_General": 1})
+        self.assertEqual(source_map, {"Playboy": 1, "Gallery": 1})
 
         photos = self.media.list_media_paginated(person_id=pam["id"], media_type="photos")
         clips = self.media.list_media_paginated(person_id=pam["id"], media_type="clips")

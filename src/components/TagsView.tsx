@@ -208,67 +208,73 @@ export function TagsView({
   return (
     <section className="space-y-8">
       {/* Editorial Header */}
-      <div className="flex flex-col gap-5 border-b border-zinc-800/80 pb-6 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-editorial text-4xl font-medium tracking-tight text-white">
-            Tags
-          </h1>
-          <p className="mt-2 text-sm text-zinc-400">
-            Unified taxonomy pulling from{' '}
+      <header className="space-y-4">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#D6B46C]">
+              Index &amp; Taxonomy
+            </p>
+            <h1 className="font-editorial mt-1 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+              Tags
+            </h1>
+            <p className="mt-1.5 text-sm text-zinc-400">
+              Unified taxonomy pulling from{' '}
+              <button
+                type="button"
+                onClick={onOpenIntegrationsSettings}
+                className="text-zinc-200 underline decoration-[#D6B46C]/50 underline-offset-4 hover:text-[#E5C989]"
+              >
+                Stash
+              </button>
+              , gallery-dl/yt-dlp sidecars, subject metadata profiles, StashDB, and local media tags.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={onOpenIntegrationsSettings}
-              className="text-zinc-200 underline decoration-zinc-700 underline-offset-4 hover:decoration-rose-500"
+              disabled={syncing}
+              onClick={() => void handleSync(['stash'])}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-[#D6B46C]/50 hover:text-white disabled:opacity-50"
             >
-              Stash
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <span>Sync Stash</span>
             </button>
-            , gallery-dl/yt-dlp sidecars, subject metadata profiles, StashDB, and local media tags.
-          </p>
+
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleSync(['sidecar'])}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#111114] px-3 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-[#D6B46C]/50 hover:text-white disabled:opacity-50"
+            >
+              <span>Extract Sidecars</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void handleSync(['all'])}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#E11D48] px-4 py-2 text-xs font-medium text-white shadow-md shadow-rose-950/35 transition-colors hover:bg-[#F43F5E] disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
+              <span>{syncing ? 'Syncing...' : 'Sync All Sources'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCreateError(null);
+                setCreateOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#17171D] px-3 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-[#D6B46C]/60 hover:text-white"
+            >
+              <Plus className="h-3.5 w-3.5 text-[#D6B46C]" />
+              <span>New Tag</span>
+            </button>
+          </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSync(['stash'])}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>Sync Stash</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSync(['sidecar'])}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#121215] px-3 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white disabled:opacity-50"
-          >
-            <span>Extract Sidecars</span>
-          </button>
-
-          <button
-            type="button"
-            disabled={syncing}
-            onClick={() => void handleSync(['all'])}
-            className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-medium text-white transition-colors hover:bg-rose-500 disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncing ? 'animate-spin' : ''}`} />
-            <span>{syncing ? 'Syncing...' : 'Sync All Sources'}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setCreateError(null);
-              setCreateOpen(true);
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-500 hover:text-white"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>New Tag</span>
-          </button>
-        </div>
-      </div>
+        <div className="cf-gold-rule" />
+      </header>
 
       {/* Sync summary / warnings */}
       {syncError && (

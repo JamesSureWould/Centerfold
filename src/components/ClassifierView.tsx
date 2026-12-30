@@ -265,7 +265,7 @@ export function ClassifierView({ rules, onRunTest }: ClassifierViewProps) {
                     {result.destination_absolute_path}
                   </div>
                   <div className="mt-3 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
-                    <span>Source: {result.source_name ?? 'Unattributed (_General / _Unsorted)'}</span>
+                    <span>Source: {result.source_name ?? 'Unattributed (Gallery / _Unsorted)'}</span>
                     <span aria-hidden="true">·</span>
                     <span>Kind: {result.media_kind}</span>
                     <span aria-hidden="true">·</span>

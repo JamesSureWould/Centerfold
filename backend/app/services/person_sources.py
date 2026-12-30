@@ -175,6 +175,8 @@ def canonicalize_url_key(url: str) -> str:
     elif host == "old.reddit.com":
         host = "reddit.com"
     path = parsed.path.rstrip("/").lower()
+    if path.endswith("/search") and parsed.query:
+        return f"{host}{path}?{parsed.query.strip().lower()}"
     return f"{host}{path}"
 
 
@@ -414,6 +416,14 @@ def sync_person_download_sources(
         preferred_tool = profile.preferred_tool if profile is not None else "auto"
         default_max_items = profile.max_items if profile is not None else None
         source_label = profile.display_name if (profile is not None and profile.slug != "default") else src.display_name
+        # Give Reddit subreddit and Reddit search tasks clear, distinct labels
+        if src.source_slug == "reddit":
+            parsed_src = urlparse(src.url)
+            path_parts = [p for p in parsed_src.path.split("/") if p]
+            if len(path_parts) >= 2 and path_parts[0].lower() == "r":
+                source_label = f"r/{path_parts[1]}"
+            elif path_parts and path_parts[0].lower() == "search":
+                source_label = "Reddit Search"
         task_name = f"{display_name} — {source_label}"[:120]
 
         try:

@@ -1,12 +1,18 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   Compass,
   Download,
   Inbox,
+  Layers,
   LayoutGrid,
   Menu,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Plus,
+  Search,
   Settings,
   Tag,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -35,6 +41,7 @@ import {
   downloadsTabHref,
   isModifiedClick,
   parseLocation,
+  personHref,
   pushRouteUrl,
   sectionHref,
   settingsTabHref,
@@ -91,6 +98,7 @@ import type {
   MediaReassignPayload,
   MediaSortBy,
   MediaTypeFilter,
+  MediaViewMode,
   PeopleSortField,
   Person,
   PersonDownloadSourcesSyncResponse,
@@ -103,6 +111,8 @@ import type {
   SourceRule,
   SourcesYamlValidationResponse,
   StashPersonScenesResponse,
+  SubjectDiscoveryAddPayload,
+  SubjectDiscoveryPreviewResponse,
   SystemLayoutResponse,
   TagCount,
   TagDetailResponse,
@@ -155,6 +165,9 @@ function sortMediaItemsLocally(
 
 const CLIP_MAX_DURATION_STORAGE_KEY = 'centerfold.clip_max_duration_sec';
 const DEFAULT_CLIP_MAX_DURATION_SEC = 60;
+const RAIL_COLLAPSED_STORAGE_KEY = 'centerfold.rail_collapsed';
+const MEDIA_VIEW_MODE_STORAGE_KEY = 'centerfold.view_mode';
+const DISCOVER_VIEW_MODE_STORAGE_KEY = 'centerfold.discover_view_mode';
 
 function clampClipDurationSec(value: number): number {
   if (!Number.isFinite(value)) return DEFAULT_CLIP_MAX_DURATION_SEC;
@@ -168,6 +181,25 @@ function readStoredClipMaxDuration(): number {
     return clampClipDurationSec(Number.parseInt(raw, 10));
   } catch {
     return DEFAULT_CLIP_MAX_DURATION_SEC;
+  }
+}
+
+function readStoredBool(key: string, fallback = false): boolean {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (raw === null) return fallback;
+    return raw === '1' || raw === 'true';
+  } catch {
+    return fallback;
+  }
+}
+
+function readStoredViewMode(key: string, fallback: MediaViewMode = 'masonry'): MediaViewMode {
+  try {
+    const raw = window.localStorage.getItem(key);
+    return raw === 'feed' || raw === 'masonry' ? raw : fallback;
+  } catch {
+    return fallback;
   }
 }
 
@@ -231,6 +263,17 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsSubTab>(initialRoute.settingsTab);
   const [downloadsTab, setDownloadsTab] = useState<DownloadsSubTab>(initialRoute.downloadsTab);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [railCollapsed, setRailCollapsed] = useState<boolean>(() =>
+    readStoredBool(RAIL_COLLAPSED_STORAGE_KEY, false),
+  );
+  const [mediaViewMode, setMediaViewMode] = useState<MediaViewMode>(() =>
+    readStoredViewMode(MEDIA_VIEW_MODE_STORAGE_KEY, 'masonry'),
+  );
+  const [discoverViewMode, setDiscoverViewMode] = useState<MediaViewMode>(() =>
+    readStoredViewMode(DISCOVER_VIEW_MODE_STORAGE_KEY, 'masonry'),
+  );
+  const [globalSearchDraft, setGlobalSearchDraft] = useState('');
+  const globalSearchInputRef = useRef<HTMLInputElement | null>(null);
 
   // Backend connectivity & system state
   const [backendConnected, setBackendConnected] = useState(false);
@@ -399,8 +442,16 @@ export default function App() {
   // Modals, Drawers & Lightbox
   const [identityDrawerPersonId, setIdentityDrawerPersonId] = useState<number | null>(null);
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [addModalInitialQuery, setAddModalInitialQuery] = useState('');
+  const [discoveryToast, setDiscoveryToast] = useState<string | null>(null);
   const [lightboxItems, setLightboxItems] = useState<MediaItem[]>([]);
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!discoveryToast) return;
+    const t = window.setTimeout(() => setDiscoveryToast(null), 6500);
+    return () => window.clearTimeout(t);
+  }, [discoveryToast]);
 
   // ---------------------------------------------------------------------------
   // Initial system probe
@@ -718,7 +769,7 @@ export default function App() {
     const allForPerson = localMedia.filter((m) => m.person_id === activePersonId);
     const sourceCounts = new Map<string, number>();
     for (const item of allForPerson) {
-      const src = item.source_name || '_General';
+      const src = item.source_name || 'Gallery';
       sourceCounts.set(src, (sourceCounts.get(src) ?? 0) + 1);
     }
     const sourcesArr: SourceBucket[] = Array.from(sourceCounts.entries())
@@ -727,11 +778,11 @@ export default function App() {
         slug: name.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
         count,
       }))
-      .sort((a, b) => (a.name === '_General' ? 1 : b.name === '_General' ? -1 : b.count - a.count));
+      .sort((a, b) => (a.name === 'Gallery' ? 1 : b.name === 'Gallery' ? -1 : b.count - a.count));
 
     const filteredMedia = sortMediaItemsLocally(
       allForPerson.filter((m) => {
-        if (effectiveSource !== 'All' && (m.source_name || '_General') !== effectiveSource) {
+        if (effectiveSource !== 'All' && (m.source_name || 'Gallery') !== effectiveSource) {
           return false;
         }
         return matchesMediaTypeFilter(m, profileMediaType, clipMaxDurationSec);
@@ -1050,10 +1101,10 @@ export default function App() {
     if (targetPerson) {
       nextSection = 'people';
       const srcClean = (payload.source_name || '').trim();
-      if (!srcClean || srcClean.toLowerCase() === '_general') {
-        nextSourceName = '_General';
+      if (!srcClean || srcClean.toLowerCase() === '_general' || srcClean.toLowerCase() === 'gallery') {
+        nextSourceName = 'Gallery';
         const leaf = existing.media_type === 'image' ? 'Photos' : 'Clips';
-        nextRelPath = `People/${targetPerson.display_name}/_General/${leaf}/${existing.filename}`;
+        nextRelPath = `People/${targetPerson.display_name}/Gallery/${leaf}/${existing.filename}`;
       } else {
         nextSourceName = srcClean;
         nextRelPath = `People/${targetPerson.display_name}/${srcClean}/${existing.filename}`;
@@ -1182,6 +1233,252 @@ export default function App() {
       setDownloadSchedules((prev) => [...autoSources, ...prev]);
     }
     openPersonProfile(created.id);
+  };
+
+  const handlePreviewSubjectDiscovery = async (
+    name: string,
+    babepediaSlug?: string | null,
+  ): Promise<SubjectDiscoveryPreviewResponse> => {
+    if (backendConnected) {
+      return centerfoldApi.previewSubjectDiscovery({
+        name,
+        babepedia_slug: babepediaSlug ?? null,
+        max_subreddits: 3,
+      });
+    }
+
+    // Standalone preview fallback when FastAPI backend is not attached
+    const cleanName = name.trim();
+    const compact = cleanName.replace(/[^A-Za-z0-9]+/g, '');
+    const slug = (babepediaSlug || cleanName.replace(/\s+/g, '_')).trim();
+    const matchingCard = INITIAL_PREVIEW_DISCOVER_CARDS.find(
+      (c) =>
+        c.display_name.toLowerCase().includes(cleanName.toLowerCase()) ||
+        (babepediaSlug && c.external_id.toLowerCase() === babepediaSlug.toLowerCase()),
+    );
+    const existingLocal = localPeople.find(
+      (p) => p.display_name.toLowerCase() === cleanName.toLowerCase(),
+    );
+    const resolvedName = matchingCard?.display_name ?? cleanName;
+    const subCompact = resolvedName.replace(/[^A-Za-z0-9]+/g, '') || compact || 'Subject';
+
+    return {
+      query: cleanName,
+      resolved_name: resolvedName,
+      babepedia: {
+        slug,
+        display_name: resolvedName,
+        profile_url: `https://www.babepedia.com/babe/${encodeURIComponent(slug)}`,
+        avatar_url: matchingCard?.thumbnail_url ?? null,
+        cover_url: matchingCard?.thumbnail_url ?? null,
+        bio: matchingCard?.summary ?? `${resolvedName} — matched via Babepedia preview.`,
+        birthdate: matchingCard?.birthdate ?? null,
+        country: matchingCard?.country ?? null,
+        aliases: matchingCard?.aliases ?? [],
+        gallery_portraits: matchingCard?.thumbnail_url ? [matchingCard.thumbnail_url] : [],
+        gallery_count: matchingCard?.thumbnail_url ? 1 : 0,
+        external_ids: [
+          {
+            provider: 'babepedia_slug',
+            external_id: slug,
+            url: `https://www.babepedia.com/babe/${encodeURIComponent(slug)}`,
+          },
+        ],
+        source_urls: matchingCard?.source_urls ?? [],
+      },
+      babepedia_candidates: INITIAL_PREVIEW_DISCOVER_CARDS.filter(
+        (c) => c.provider === 'babepedia' || c.display_name.toLowerCase().includes(cleanName.toLowerCase()),
+      )
+        .slice(0, 4)
+        .map((c) => ({
+          slug: c.external_id,
+          display_name: c.display_name,
+          thumbnail_url: c.thumbnail_url,
+          country: c.country,
+          summary: c.summary,
+          url: c.url,
+        })),
+      reddit_subreddits: [
+        {
+          name: subCompact,
+          prefixed_name: `r/${subCompact}`,
+          url: `https://www.reddit.com/r/${subCompact}/`,
+          title: resolvedName,
+          description: `Community dedicated to ${resolvedName}`,
+          subscribers: 48200,
+          over18: false,
+          match_reason: 'Exact name match',
+          score: 112,
+          recommended: true,
+        },
+        {
+          name: `${subCompact}Pics`,
+          prefixed_name: `r/${subCompact}Pics`,
+          url: `https://www.reddit.com/r/${subCompact}Pics/`,
+          title: `${resolvedName} Photos`,
+          description: `Photos & editorials featuring ${resolvedName}`,
+          subscribers: 12400,
+          over18: false,
+          match_reason: 'Dedicated subreddit',
+          score: 96,
+          recommended: true,
+        },
+      ],
+      reddit_search_fallback: {
+        name: `Reddit Search: ${resolvedName}`,
+        query: resolvedName,
+        url: `https://www.reddit.com/search/?q=${encodeURIComponent(`"${resolvedName}"`)}&sort=top&t=all`,
+        recommended: false,
+      },
+      social_sources: [],
+      existing_person: existingLocal
+        ? {
+            id: existingLocal.id,
+            display_name: existingLocal.display_name,
+            is_followed: existingLocal.is_followed,
+          }
+        : null,
+      warnings: ['Preview mode: live Babepedia & Reddit lookups run when connected to the Centerfold backend.'],
+    };
+  };
+
+  const handleConfirmSubjectDiscovery = async (payload: SubjectDiscoveryAddPayload) => {
+    if (backendConnected) {
+      const res = await centerfoldApi.addSubjectWithDiscovery(payload);
+      const [, , nextSchedules, nextJobs] = await Promise.all([
+        probeSystem(),
+        loadPeople(),
+        centerfoldApi.listDownloadSchedules().catch(() => null),
+        centerfoldApi.listJobs({ limit: 50, jobType: 'download' }).catch(() => null),
+      ]);
+      if (nextSchedules) setDownloadSchedules(nextSchedules);
+      if (nextJobs) setDownloadJobs(nextJobs);
+
+      const parts: string[] = [];
+      if (res.queued_jobs.length > 0) parts.push('Babepedia pull started');
+      if (res.staged_sources.length > 0) {
+        parts.push(
+          `${res.staged_sources.length} source${res.staged_sources.length === 1 ? '' : 's'} staged`,
+        );
+      }
+      const actionVerb = res.merged ? 'Enriched' : 'Added';
+      setDiscoveryToast(
+        parts.length > 0
+          ? `${actionVerb} ${res.person.display_name} — ${parts.join(', ')}.`
+          : `${actionVerb} ${res.person.display_name}.`,
+      );
+      openPersonProfile(res.person.id);
+      return;
+    }
+
+    // Standalone preview fallback
+    const now = new Date().toISOString();
+    const existing = localPeople.find(
+      (p) => p.display_name.toLowerCase() === payload.display_name.toLowerCase(),
+    );
+    let targetPerson: Person;
+    if (existing) {
+      targetPerson = {
+        ...existing,
+        bio: existing.bio || payload.bio || '',
+        country: existing.country || payload.country || null,
+        is_followed: true,
+        updated_at: now,
+      };
+      setLocalPeople((prev) => prev.map((p) => (p.id === targetPerson.id ? targetPerson : p)));
+    } else {
+      const nextId = localPeople.reduce((m, p) => Math.max(m, p.id), 0) + 1;
+      targetPerson = {
+        id: nextId,
+        slug: payload.display_name.toLowerCase().replace(/[^a-z0-9]+/g, '-') || `subject-${nextId}`,
+        display_name: payload.display_name,
+        sort_name: payload.display_name,
+        bio: payload.bio || '',
+        birthdate: payload.birthdate ?? null,
+        country: payload.country ?? null,
+        avatar_media_id: null,
+        cover_media_id: null,
+        avatar_thumb_url: payload.avatar_url ?? null,
+        is_favorite: false,
+        is_followed: true,
+        aliases: (payload.aliases || []).map((alias, idx) => ({
+          id: nextId * 100 + idx,
+          alias,
+          is_primary: false,
+          created_at: now,
+        })),
+        external_ids: (payload.external_ids || []).map((ext, idx) => ({
+          id: nextId * 200 + idx,
+          provider: ext.provider,
+          external_id: ext.external_id,
+          url: ext.url ?? null,
+          metadata: {},
+          created_at: now,
+          updated_at: now,
+        })),
+        media_counts: { total: 0, photos: 0, clips: 0 },
+        created_at: now,
+        updated_at: now,
+      };
+      setLocalPeople((prev) => [...prev, targetPerson]);
+    }
+
+    const nextSchedIdStart = downloadSchedules.reduce((m, s) => Math.max(m, s.id), 0) + 1;
+    const newSchedules: DownloadSchedule[] = [];
+    let offset = 0;
+    for (const sub of payload.selected_subreddits) {
+      newSchedules.push({
+        id: nextSchedIdStart + offset++,
+        name: `${targetPerson.display_name} — r/${sub}`,
+        scope_type: 'person',
+        person_id: targetPerson.id,
+        person_name: targetPerson.display_name,
+        source_slug: 'reddit',
+        urls: [`https://www.reddit.com/r/${sub}/`],
+        tool: 'gallery-dl',
+        interval_minutes: 1440,
+        max_items_override: 40,
+        enabled: false,
+        last_run_at: null,
+        next_run_at: null,
+        last_status: null,
+        last_job_ids: [],
+        last_error: null,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+    if (payload.include_reddit_search_fallback && payload.reddit_search_url) {
+      newSchedules.push({
+        id: nextSchedIdStart + offset++,
+        name: `${targetPerson.display_name} — Reddit Search`,
+        scope_type: 'person',
+        person_id: targetPerson.id,
+        person_name: targetPerson.display_name,
+        source_slug: 'reddit',
+        urls: [payload.reddit_search_url],
+        tool: 'gallery-dl',
+        interval_minutes: 1440,
+        max_items_override: 40,
+        enabled: false,
+        last_run_at: null,
+        next_run_at: null,
+        last_status: null,
+        last_job_ids: [],
+        last_error: null,
+        created_at: now,
+        updated_at: now,
+      });
+    }
+    if (newSchedules.length > 0) {
+      setDownloadSchedules((prev) => [...newSchedules, ...prev]);
+    }
+    setDiscoveryToast(
+      `Added ${targetPerson.display_name} — ${newSchedules.length} source${
+        newSchedules.length === 1 ? '' : 's'
+      } staged.`,
+    );
+    openPersonProfile(targetPerson.id);
   };
 
   const handleDeletePerson = async (personId: number) => {
@@ -2851,6 +3148,131 @@ export default function App() {
     [allPeopleOptions, identityDrawerPersonId, profilePerson],
   );
 
+  const handleToggleRailCollapsed = () => {
+    setRailCollapsed((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem(RAIL_COLLAPSED_STORAGE_KEY, next ? '1' : '0');
+      } catch {
+        // Ignore storage restrictions
+      }
+      return next;
+    });
+  };
+
+  const handleMediaViewModeChange = (mode: MediaViewMode) => {
+    setMediaViewMode(mode);
+    try {
+      window.localStorage.setItem(MEDIA_VIEW_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage restrictions
+    }
+  };
+
+  const handleDiscoverViewModeChange = (mode: MediaViewMode) => {
+    setDiscoverViewMode(mode);
+    try {
+      window.localStorage.setItem(DISCOVER_VIEW_MODE_STORAGE_KEY, mode);
+    } catch {
+      // Ignore storage restrictions
+    }
+  };
+
+  // Sync top masthead search draft with the active section's search state
+  useEffect(() => {
+    if (section === 'feed' || section === 'unsorted') {
+      setGlobalSearchDraft(feedSearch);
+    } else if (section === 'people' && activePersonId === null) {
+      setGlobalSearchDraft(peopleSearch);
+    } else if (section === 'discover') {
+      setGlobalSearchDraft(discoverSearchQuery);
+    } else {
+      setGlobalSearchDraft('');
+    }
+  }, [section, activePersonId, feedSearch, peopleSearch, discoverSearchQuery]);
+
+  // Global keyboard shortcut: '/' or Cmd/Ctrl+K focuses the top masthead search bar
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        target !== null &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        globalSearchInputRef.current?.focus();
+        globalSearchInputRef.current?.select();
+        return;
+      }
+
+      if (e.key === '/' && !isEditing && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        globalSearchInputRef.current?.focus();
+        globalSearchInputRef.current?.select();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const handleGlobalSearchChange = (value: string) => {
+    setGlobalSearchDraft(value);
+    if (section === 'feed' || section === 'unsorted') {
+      setFeedSearch(value);
+      setFeedPage(1);
+    } else if (section === 'people' && activePersonId === null) {
+      setPeopleSearch(value);
+      setPeoplePage(1);
+    } else if (section === 'discover' && !value.trim()) {
+      setDiscoverSearchQuery('');
+      setDiscoverPage(1);
+    }
+  };
+
+  const handleGlobalSearchSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const cleaned = globalSearchDraft.trim();
+    if (section === 'discover') {
+      setDiscoverSearchQuery(cleaned);
+      setDiscoverPage(1);
+      return;
+    }
+    if (section === 'feed' || section === 'unsorted') {
+      setFeedSearch(cleaned);
+      setFeedPage(1);
+      return;
+    }
+    if (section === 'people' && activePersonId === null) {
+      setPeopleSearch(cleaned);
+      setPeoplePage(1);
+      return;
+    }
+    // From a profile or utility page, submitting jumps directly to People search
+    if (cleaned) {
+      setPeopleSearch(cleaned);
+      setPeoplePage(1);
+      navigateSection('people');
+    }
+  };
+
+  const globalSearchPlaceholder =
+    section === 'feed' || section === 'unsorted'
+      ? 'Search feed, subjects, filenames...'
+      : section === 'people' && activePersonId === null
+        ? 'Search people & aliases...'
+        : section === 'discover'
+          ? 'Search TMDB, Babepedia, StashDB, Reddit...'
+          : 'Search subjects across archive...';
+
+  const quickFollowedPeople = useMemo(
+    () => allPeopleOptions.filter((p) => p.is_followed).slice(0, 6),
+    [allPeopleOptions],
+  );
+
   const navItems: Array<{ id: PrimarySection; label: string; icon: typeof LayoutGrid }> = [
     { id: 'feed', label: 'Feed', icon: LayoutGrid },
     { id: 'people', label: 'People', icon: Users },
@@ -2861,24 +3283,126 @@ export default function App() {
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
 
-  return (
-    <div className="flex min-h-screen bg-[#09090B] text-zinc-100">
-      {/* Desktop Darkroom Sidebar */}
-      <aside className="hidden w-60 shrink-0 flex-col justify-between border-r border-zinc-800/80 bg-[#0C0C0F] px-5 py-6 lg:flex sticky top-0 h-screen">
-        <div className="space-y-10">
-          <a
-            href={sectionHref('feed')}
-            onClick={(e) => {
-              if (isModifiedClick(e)) return;
-              e.preventDefault();
-              navigateSection('feed');
-            }}
-            className="font-editorial block px-2 text-left text-2xl font-semibold tracking-tight text-white transition-opacity hover:opacity-85"
-          >
-            Centerfold
-          </a>
+  const isPeopleDirectory = section === 'people' && activePersonId === null;
 
-          <nav className="space-y-1" aria-label="Workspace navigation">
+  return (
+    <div className="flex min-h-screen flex-col bg-[#08080A] text-zinc-100">
+      {/* Sticky Top Masthead Bar */}
+      <header className="sticky top-0 z-30 h-16 border-b border-zinc-800/80 bg-[#0A0A0E]/92 backdrop-blur-md">
+        <div className="flex h-full items-center gap-3 px-4 sm:px-6">
+          {/* Left: Rail Toggle + Mobile Menu + Masthead Wordmark */}
+          <div className="flex shrink-0 items-center gap-2.5">
+            <button
+              type="button"
+              onClick={handleToggleRailCollapsed}
+              title={railCollapsed ? 'Expand navigation rail' : 'Collapse navigation rail'}
+              aria-label={railCollapsed ? 'Expand navigation rail' : 'Collapse navigation rail'}
+              className="hidden h-9 w-9 items-center justify-center rounded-lg border border-zinc-800/85 bg-[#111114] text-zinc-400 transition-colors hover:border-[#D6B46C]/50 hover:text-white lg:inline-flex"
+            >
+              {railCollapsed ? (
+                <PanelLeftOpen className="h-4 w-4" />
+              ) : (
+                <PanelLeftClose className="h-4 w-4" />
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((v) => !v)}
+              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-zinc-800 bg-[#111114] text-zinc-300 lg:hidden"
+              aria-label="Toggle navigation menu"
+            >
+              {mobileNavOpen ? <X className="h-4 w-4" /> : <Menu className="h-4 w-4" />}
+            </button>
+
+            <a
+              href={sectionHref('feed')}
+              onClick={(e) => {
+                if (isModifiedClick(e)) return;
+                e.preventDefault();
+                navigateSection('feed');
+              }}
+              className="cf-masthead whitespace-nowrap text-xl font-bold text-white transition-opacity hover:opacity-90 sm:text-[22px]"
+            >
+              Centerfold
+            </a>
+          </div>
+
+          {/* Center: Unified Global Search Omnibox */}
+          <form
+            onSubmit={handleGlobalSearchSubmit}
+            className="relative mx-auto hidden min-w-0 flex-1 max-w-xl sm:block"
+          >
+            <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+            <input
+              ref={globalSearchInputRef}
+              type="search"
+              value={globalSearchDraft}
+              onChange={(e) => handleGlobalSearchChange(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.currentTarget.blur();
+                }
+              }}
+              placeholder={globalSearchPlaceholder}
+              aria-label="Global archive search"
+              className="w-full rounded-lg border border-zinc-800/90 bg-[#111114] py-2 pr-14 pl-10 text-sm text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-[#D6B46C]/75 focus:bg-[#0D0D11] focus:outline-none"
+            />
+            {globalSearchDraft ? (
+              <button
+                type="button"
+                onClick={() => handleGlobalSearchChange('')}
+                aria-label="Clear search"
+                className="absolute top-1/2 right-3 -translate-y-1/2 text-zinc-500 hover:text-zinc-200"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            ) : (
+              <kbd className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 rounded border border-zinc-800 bg-[#08080A] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+                /
+              </kbd>
+            )}
+          </form>
+
+          {/* Right: Single Contextual Primary Action */}
+          <div className="ml-auto flex shrink-0 items-center sm:ml-0">
+            {isPeopleDirectory ? (
+              <button
+                type="button"
+                onClick={() => setAddModalOpen(true)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E11D48] px-3.5 py-2 text-xs font-semibold text-white shadow-md shadow-rose-950/35 transition-colors hover:bg-[#F43F5E]"
+              >
+                <UserPlus className="h-3.5 w-3.5" />
+                <span>Add Subject</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setAddDownloadOpen(true)}
+                className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg bg-[#E11D48] px-3.5 py-2 text-xs font-semibold text-white shadow-md shadow-rose-950/35 transition-colors hover:bg-[#F43F5E]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>Download</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </header>
+
+      {/* Mobile Slide-Down Navigation */}
+      {mobileNavOpen && (
+        <div className="border-b border-zinc-800 bg-[#0B0B0F] px-4 py-4 lg:hidden">
+          <form onSubmit={handleGlobalSearchSubmit} className="relative mb-3 sm:hidden">
+            <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-zinc-500" />
+            <input
+              type="search"
+              value={globalSearchDraft}
+              onChange={(e) => handleGlobalSearchChange(e.target.value)}
+              placeholder={globalSearchPlaceholder}
+              className="w-full rounded-lg border border-zinc-800 bg-[#111114] py-2 pr-3 pl-9 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-[#D6B46C] focus:outline-none"
+            />
+          </form>
+          <nav className="grid grid-cols-2 gap-1.5" aria-label="Mobile navigation">
             {navItems.map((item) => {
               const Icon = item.icon;
               const active = section === item.id;
@@ -2892,57 +3416,33 @@ export default function App() {
                     navigateSection(item.id);
                   }}
                   aria-current={active ? 'page' : undefined}
-                  className={`flex w-full items-center gap-3 whitespace-nowrap rounded-lg px-3 py-2.5 text-sm font-medium transition-colors ${
+                  className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium ${
                     active
-                      ? 'bg-zinc-900 text-white'
-                      : 'text-zinc-400 hover:bg-zinc-900/50 hover:text-zinc-100'
+                      ? 'bg-[#D6B46C]/15 text-[#E5C989] ring-1 ring-inset ring-[#D6B46C]/30'
+                      : 'text-zinc-400 hover:bg-[#17171D] hover:text-zinc-100'
                   }`}
                 >
-                  <Icon className={`h-4 w-4 shrink-0 ${active ? 'text-rose-500' : 'text-zinc-500'}`} />
+                  <Icon className={`h-4 w-4 ${active ? 'text-[#E11D48]' : 'text-zinc-500'}`} />
                   <span>{item.label}</span>
                 </a>
               );
             })}
           </nav>
         </div>
+      )}
 
-        <div className="border-t border-zinc-800/80 px-2 pt-4 text-xs text-zinc-500">
-          <div className="font-mono tabular-nums text-zinc-400">
-            {layout.counts.people} subjects · {layout.counts.media_items} files
-          </div>
-          <div className="mt-1 text-[11px] text-zinc-600">
-            {backendConnected ? 'Connected to /config' : 'Preview workspace'}
-          </div>
-        </div>
-      </aside>
-
-      {/* Mobile Header + Slide-Over Nav */}
-      <div className="flex min-w-0 flex-1 flex-col">
-        <header className="sticky top-0 z-30 flex items-center justify-between border-b border-zinc-800/80 bg-[#09090B]/95 px-5 py-3.5 backdrop-blur-md lg:hidden">
-          <a
-            href={sectionHref('feed')}
-            onClick={(e) => {
-              if (isModifiedClick(e)) return;
-              e.preventDefault();
-              navigateSection('feed');
-            }}
-            className="font-editorial text-xl font-semibold tracking-tight text-white"
-          >
-            Centerfold
-          </a>
-          <button
-            type="button"
-            onClick={() => setMobileNavOpen((v) => !v)}
-            className="inline-flex h-10 w-10 items-center justify-center rounded-lg border border-zinc-800 text-zinc-300"
-            aria-label="Toggle navigation menu"
-          >
-            {mobileNavOpen ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
-          </button>
-        </header>
-
-        {mobileNavOpen && (
-          <div className="border-b border-zinc-800 bg-[#0C0C0F] px-5 py-4 lg:hidden">
-            <nav className="grid grid-cols-2 gap-2" aria-label="Mobile navigation">
+      {/* Workspace Body: Collapsible Left Rail + Glossy Main Canvas */}
+      <div className="flex min-w-0 flex-1">
+        {/* Desktop Collapsible Left Rail */}
+        <aside
+          aria-label="Primary sidebar"
+          className={`sticky top-16 hidden h-[calc(100vh-4rem)] shrink-0 flex-col justify-between overflow-y-auto border-r border-zinc-800/80 bg-[#0B0B0F] py-5 transition-[width] duration-200 lg:flex ${
+            railCollapsed ? 'w-[68px] px-2.5' : 'w-[232px] px-3.5'
+          }`}
+        >
+          <div className="space-y-6">
+            {/* Core Navigation */}
+            <nav className="space-y-1" aria-label="Workspace navigation">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = section === item.id;
@@ -2950,382 +3450,517 @@ export default function App() {
                   <a
                     key={item.id}
                     href={sectionHref(item.id)}
+                    title={railCollapsed ? item.label : undefined}
+                    aria-label={railCollapsed ? item.label : undefined}
                     onClick={(e) => {
                       if (isModifiedClick(e)) return;
                       e.preventDefault();
                       navigateSection(item.id);
                     }}
                     aria-current={active ? 'page' : undefined}
-                    className={`flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium ${
-                      active ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-900'
+                    className={`flex items-center whitespace-nowrap rounded-lg py-2.5 text-sm font-medium transition-colors ${
+                      railCollapsed ? 'justify-center px-0' : 'gap-3 px-3'
+                    } ${
+                      active
+                        ? 'bg-[#D6B46C]/14 text-white ring-1 ring-inset ring-[#D6B46C]/30'
+                        : 'text-zinc-400 hover:bg-[#17171D]/80 hover:text-zinc-100'
                     }`}
                   >
-                    <Icon className={`h-4 w-4 ${active ? 'text-rose-500' : 'text-zinc-500'}`} />
-                    <span>{item.label}</span>
+                    <Icon
+                      className={`h-4 w-4 shrink-0 ${
+                        active ? 'text-[#E11D48]' : 'text-zinc-500'
+                      }`}
+                    />
+                    {!railCollapsed && <span>{item.label}</span>}
                   </a>
                 );
               })}
             </nav>
-          </div>
-        )}
 
-        {/* Main Workspace Canvas */}
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-6 py-8 sm:px-10 sm:py-10">
-          {section === 'feed' && (
-            <FeedView
-              mode="feed"
-              items={feedItems}
-              total={feedTotal}
-              page={feedPage}
-              totalPages={feedTotalPages}
-              loading={feedLoading}
-              scope={feedScope}
-              mediaType={feedMediaType}
-              selectedTag={feedTag}
-              searchQuery={feedSearch}
-              sortBy={feedSortBy}
-              sortDir={feedSortDir}
-              tags={tags}
-              onScopeChange={(next) => {
-                setFeedScope(next);
-                setFeedPage(1);
-              }}
-              onMediaTypeChange={(next) => {
-                setFeedMediaType(next);
-                setFeedPage(1);
-              }}
-              onTagChange={(next) => {
-                setFeedTag(next);
-                setFeedPage(1);
-                pushRouteUrl(buildRouteHref({ section: 'feed', feedTag: next }), true);
-              }}
-              onSearchChange={(q) => {
-                setFeedSearch(q);
-                setFeedPage(1);
-              }}
-              onSortByChange={(next) => {
-                setFeedSortBy(next);
-                if (next === 'random' && feedShuffleSeed === null) {
-                  setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
-                }
-                setFeedPage(1);
-              }}
-              onSortDirToggle={() => {
-                setFeedSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
-                setFeedPage(1);
-              }}
-              onReshuffle={() => {
-                setFeedSortBy('random');
-                setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
-                setFeedPage(1);
-              }}
-              onPageChange={setFeedPage}
-              onOpenLightbox={(idx) => openLightbox(feedItems, idx)}
-              onToggleFavorite={handleToggleMediaFavorite}
-              onSelectPerson={openPersonProfile}
-            />
-          )}
-
-          {section === 'unsorted' && (
-            <FeedView
-              mode="unsorted"
-              items={feedItems}
-              total={feedTotal}
-              page={feedPage}
-              totalPages={feedTotalPages}
-              loading={feedLoading}
-              scope="unsorted"
-              mediaType={feedMediaType}
-              selectedTag=""
-              searchQuery={feedSearch}
-              sortBy={feedSortBy}
-              sortDir={feedSortDir}
-              tags={[]}
-              onScopeChange={() => {}}
-              onMediaTypeChange={(next) => {
-                setFeedMediaType(next);
-                setFeedPage(1);
-              }}
-              onTagChange={() => {}}
-              onSearchChange={(q) => {
-                setFeedSearch(q);
-                setFeedPage(1);
-              }}
-              onSortByChange={(next) => {
-                setFeedSortBy(next);
-                if (next === 'random' && feedShuffleSeed === null) {
-                  setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
-                }
-                setFeedPage(1);
-              }}
-              onSortDirToggle={() => {
-                setFeedSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
-                setFeedPage(1);
-              }}
-              onReshuffle={() => {
-                setFeedSortBy('random');
-                setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
-                setFeedPage(1);
-              }}
-              onPageChange={setFeedPage}
-              onOpenLightbox={(idx) => openLightbox(feedItems, idx)}
-              onToggleFavorite={handleToggleMediaFavorite}
-              onSelectPerson={openPersonProfile}
-            />
-          )}
-
-          {section === 'people' && activePersonId !== null && !profilePerson && (
-            <div className="space-y-8">
-              <div className="h-5 w-32 animate-pulse rounded bg-zinc-900" />
-              <div className="grid grid-cols-1 gap-8 border-b border-zinc-800/80 pb-10 md:grid-cols-[200px_1fr]">
-                <div className="aspect-[3/4] w-44 animate-pulse rounded-2xl bg-zinc-900 md:w-full" />
-                <div className="space-y-4 py-2">
-                  <div className="h-10 w-64 animate-pulse rounded-lg bg-zinc-900" />
-                  <div className="h-4 w-48 animate-pulse rounded bg-zinc-900" />
+            {/* Quick Shortcuts (Expanded Rail Only) */}
+            {!railCollapsed && quickFollowedPeople.length > 0 && (
+              <div className="space-y-2 border-t border-zinc-800/75 pt-5">
+                <div className="flex items-center justify-between px-2">
+                  <span className="text-[10px] font-semibold uppercase tracking-[0.18em] text-[#D6B46C]/85">
+                    Followed
+                  </span>
+                  <span className="font-mono text-[10px] tabular-nums text-zinc-600">
+                    {allPeopleOptions.filter((p) => p.is_followed).length}
+                  </span>
+                </div>
+                <div className="space-y-0.5">
+                  {quickFollowedPeople.map((p) => {
+                    const thumb = p.avatar_thumb_url || p.preview_portrait_url;
+                    const isCurrent = section === 'people' && activePersonId === p.id;
+                    return (
+                      <a
+                        key={p.id}
+                        href={personHref(p.id)}
+                        onClick={(e) => {
+                          if (isModifiedClick(e)) return;
+                          e.preventDefault();
+                          openPersonProfile(p.id);
+                        }}
+                        className={`flex items-center gap-2.5 rounded-lg px-2 py-1.5 text-xs transition-colors ${
+                          isCurrent
+                            ? 'bg-[#17171D] text-[#E5C989]'
+                            : 'text-zinc-400 hover:bg-[#17171D]/70 hover:text-zinc-100'
+                        }`}
+                      >
+                        <span className="h-6 w-6 shrink-0 overflow-hidden rounded-full border border-zinc-700/80 bg-[#17171D]">
+                          {thumb ? (
+                            <img
+                              src={thumb}
+                              alt=""
+                              referrerPolicy="no-referrer"
+                              className="h-full w-full object-cover"
+                            />
+                          ) : (
+                            <span className="flex h-full w-full items-center justify-center font-editorial text-[11px] text-[#D6B46C]">
+                              {p.display_name.charAt(0)}
+                            </span>
+                          )}
+                        </span>
+                        <span className="truncate font-medium">{p.display_name}</span>
+                      </a>
+                    );
+                  })}
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-5 md:grid-cols-4">
-                {Array.from({ length: 8 }).map((_, idx) => (
-                  <div
-                    key={idx}
-                    className="aspect-[3/4] animate-pulse rounded-2xl border border-zinc-800/70 bg-[#121215]"
-                  />
-                ))}
-              </div>
-            </div>
-          )}
+            )}
 
-          {section === 'people' && activePersonId !== null && profilePerson && (
-            <PersonProfilePage
-              person={profilePerson}
-              sources={profileSources}
-              mediaItems={profileMedia}
-              mediaTotal={profileMediaTotal}
-              mediaPage={profileMediaPage}
-              mediaTotalPages={profileMediaTotalPages}
-              selectedSource={profileSourceFilter}
-              mediaType={profileMediaType}
-              sortBy={profileSortBy}
-              sortDir={profileSortDir}
-              shuffleSeed={profileShuffleSeed}
-              clipMaxDurationSec={clipMaxDurationSec}
-              loading={profileLoading}
-              stashScenes={profileStashScenes}
-              stashLoading={profileStashLoading}
-              whisparrStatus={profileWhisparrStatus}
-              whisparrLoading={profileWhisparrLoading}
-              downloadSources={downloadSchedules.filter((s) => s.person_id === profilePerson.id)}
-              downloadProfiles={downloadProfiles}
-              onBack={() => {
-                setActivePersonId(null);
-                pushRouteUrl(sectionHref('people'));
-              }}
-              onSelectSource={(src) => {
-                setProfileSourceFilter(src);
-                setProfileMediaPage(1);
-              }}
-              onSelectMediaType={(mt) => {
-                setProfileMediaType(mt);
-                setProfileMediaPage(1);
-              }}
-              onSortByChange={(next) => {
-                setProfileSortBy(next);
-                if (next === 'random' && profileShuffleSeed === null) {
+            {!railCollapsed && discoverBoards.length > 0 && (
+              <div className="space-y-2 border-t border-zinc-800/75 pt-5">
+                <div className="px-2 text-[10px] font-semibold uppercase tracking-[0.18em] text-[#D6B46C]/85">
+                  Boards
+                </div>
+                <div className="space-y-0.5">
+                  {discoverBoards.slice(0, 5).map((board) => {
+                    const isCurrent = section === 'discover' && activeDiscoverBoardId === board.id;
+                    return (
+                      <button
+                        key={board.id}
+                        type="button"
+                        onClick={() => {
+                          if (section !== 'discover') {
+                            navigateSection('discover');
+                          }
+                          handleSelectDiscoverBoard(board);
+                        }}
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors ${
+                          isCurrent
+                            ? 'bg-[#17171D] text-[#E5C989]'
+                            : 'text-zinc-400 hover:bg-[#17171D]/70 hover:text-zinc-100'
+                        }`}
+                      >
+                        <Layers
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            isCurrent ? 'text-[#D6B46C]' : 'text-zinc-600'
+                          }`}
+                        />
+                        <span className="truncate">{board.name}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Rail Footer */}
+          <div className="mt-6 border-t border-zinc-800/80 pt-4 text-xs text-zinc-500">
+            {railCollapsed ? (
+              <div
+                title={`${layout.counts.people} subjects · ${layout.counts.media_items} files`}
+                className="text-center font-mono text-[11px] tabular-nums text-zinc-500"
+              >
+                {layout.counts.media_items}
+              </div>
+            ) : (
+              <div className="px-2">
+                <div className="font-mono text-[11px] tabular-nums text-zinc-400">
+                  {layout.counts.people} subjects · {layout.counts.media_items} files
+                </div>
+                <div className="mt-1 text-[11px] text-zinc-600">
+                  {backendConnected ? 'Connected to /config' : 'Preview workspace'}
+                </div>
+              </div>
+            )}
+          </div>
+        </aside>
+
+        {/* Main Workspace Canvas */}
+        <main className="cf-glossy-canvas min-w-0 flex-1">
+          <div className="mx-auto w-full max-w-[1600px] px-5 py-7 sm:px-8 sm:py-9 lg:px-10">
+            {section === 'feed' && (
+              <FeedView
+                mode="feed"
+                items={feedItems}
+                total={feedTotal}
+                page={feedPage}
+                totalPages={feedTotalPages}
+                loading={feedLoading}
+                scope={feedScope}
+                mediaType={feedMediaType}
+                selectedTag={feedTag}
+                searchQuery={feedSearch}
+                sortBy={feedSortBy}
+                sortDir={feedSortDir}
+                viewMode={mediaViewMode}
+                tags={tags}
+                onScopeChange={(next) => {
+                  setFeedScope(next);
+                  setFeedPage(1);
+                }}
+                onMediaTypeChange={(next) => {
+                  setFeedMediaType(next);
+                  setFeedPage(1);
+                }}
+                onTagChange={(next) => {
+                  setFeedTag(next);
+                  setFeedPage(1);
+                  pushRouteUrl(buildRouteHref({ section: 'feed', feedTag: next }), true);
+                }}
+                onSearchChange={(q) => {
+                  setFeedSearch(q);
+                  setFeedPage(1);
+                }}
+                onSortByChange={(next) => {
+                  setFeedSortBy(next);
+                  if (next === 'random' && feedShuffleSeed === null) {
+                    setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                  }
+                  setFeedPage(1);
+                }}
+                onSortDirToggle={() => {
+                  setFeedSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                  setFeedPage(1);
+                }}
+                onReshuffle={() => {
+                  setFeedSortBy('random');
+                  setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                  setFeedPage(1);
+                }}
+                onViewModeChange={handleMediaViewModeChange}
+                onPageChange={setFeedPage}
+                onOpenLightbox={(idx) => openLightbox(feedItems, idx)}
+                onToggleFavorite={handleToggleMediaFavorite}
+                onSelectPerson={openPersonProfile}
+              />
+            )}
+
+            {section === 'unsorted' && (
+              <FeedView
+                mode="unsorted"
+                items={feedItems}
+                total={feedTotal}
+                page={feedPage}
+                totalPages={feedTotalPages}
+                loading={feedLoading}
+                scope="unsorted"
+                mediaType={feedMediaType}
+                selectedTag=""
+                searchQuery={feedSearch}
+                sortBy={feedSortBy}
+                sortDir={feedSortDir}
+                viewMode={mediaViewMode}
+                tags={[]}
+                onScopeChange={() => {}}
+                onMediaTypeChange={(next) => {
+                  setFeedMediaType(next);
+                  setFeedPage(1);
+                }}
+                onTagChange={() => {}}
+                onSearchChange={(q) => {
+                  setFeedSearch(q);
+                  setFeedPage(1);
+                }}
+                onSortByChange={(next) => {
+                  setFeedSortBy(next);
+                  if (next === 'random' && feedShuffleSeed === null) {
+                    setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                  }
+                  setFeedPage(1);
+                }}
+                onSortDirToggle={() => {
+                  setFeedSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                  setFeedPage(1);
+                }}
+                onReshuffle={() => {
+                  setFeedSortBy('random');
+                  setFeedShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                  setFeedPage(1);
+                }}
+                onViewModeChange={handleMediaViewModeChange}
+                onPageChange={setFeedPage}
+                onOpenLightbox={(idx) => openLightbox(feedItems, idx)}
+                onToggleFavorite={handleToggleMediaFavorite}
+                onSelectPerson={openPersonProfile}
+              />
+            )}
+
+            {section === 'people' && activePersonId !== null && !profilePerson && (
+              <div className="space-y-8">
+                <div className="h-5 w-32 animate-pulse rounded bg-[#17171D]" />
+                <div className="grid grid-cols-1 gap-8 rounded-2xl border border-zinc-800/80 bg-[#111114] p-8 md:grid-cols-[216px_1fr]">
+                  <div className="aspect-[3/4] w-44 animate-pulse rounded-xl bg-[#17171D] md:w-full" />
+                  <div className="space-y-4 py-2">
+                    <div className="h-10 w-64 animate-pulse rounded-lg bg-[#17171D]" />
+                    <div className="h-4 w-48 animate-pulse rounded bg-[#17171D]" />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-5 md:grid-cols-4">
+                  {Array.from({ length: 8 }).map((_, idx) => (
+                    <div
+                      key={idx}
+                      className="aspect-[3/4] animate-pulse rounded-2xl border border-zinc-800/70 bg-[#111114]"
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {section === 'people' && activePersonId !== null && profilePerson && (
+              <PersonProfilePage
+                person={profilePerson}
+                sources={profileSources}
+                mediaItems={profileMedia}
+                mediaTotal={profileMediaTotal}
+                mediaPage={profileMediaPage}
+                mediaTotalPages={profileMediaTotalPages}
+                selectedSource={profileSourceFilter}
+                mediaType={profileMediaType}
+                sortBy={profileSortBy}
+                sortDir={profileSortDir}
+                shuffleSeed={profileShuffleSeed}
+                viewMode={mediaViewMode}
+                clipMaxDurationSec={clipMaxDurationSec}
+                loading={profileLoading}
+                stashScenes={profileStashScenes}
+                stashLoading={profileStashLoading}
+                whisparrStatus={profileWhisparrStatus}
+                whisparrLoading={profileWhisparrLoading}
+                downloadSources={downloadSchedules.filter((s) => s.person_id === profilePerson.id)}
+                downloadProfiles={downloadProfiles}
+                onBack={() => {
+                  setActivePersonId(null);
+                  pushRouteUrl(sectionHref('people'));
+                }}
+                onSelectSource={(src) => {
+                  setProfileSourceFilter(src);
+                  setProfileMediaPage(1);
+                }}
+                onSelectMediaType={(mt) => {
+                  setProfileMediaType(mt);
+                  setProfileMediaPage(1);
+                }}
+                onSortByChange={(next) => {
+                  setProfileSortBy(next);
+                  if (next === 'random' && profileShuffleSeed === null) {
+                    setProfileShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
+                  }
+                  setProfileMediaPage(1);
+                }}
+                onSortDirToggle={() => {
+                  setProfileSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
+                  setProfileMediaPage(1);
+                }}
+                onReshuffle={() => {
+                  setProfileSortBy('random');
                   setProfileShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
-                }
-                setProfileMediaPage(1);
-              }}
-              onSortDirToggle={() => {
-                setProfileSortDir((d) => (d === 'desc' ? 'asc' : 'desc'));
-                setProfileMediaPage(1);
-              }}
-              onReshuffle={() => {
-                setProfileSortBy('random');
-                setProfileShuffleSeed(Math.floor(Math.random() * 1_900_000_000) + 1);
-                setProfileMediaPage(1);
-              }}
-              onPageChange={setProfileMediaPage}
-              onStashPageChange={setProfileStashPage}
-              onMonitorWhisparr={handleMonitorWhisparr}
-              onTriggerWhisparrSearch={handleTriggerWhisparrSearch}
-              onRunDownloadSource={handleRunScheduleNow}
-              onUpdateDownloadSource={handleUpdateSchedule}
-              onCreateDownloadSource={handleCreateSchedule}
-              onDeleteDownloadSource={handleDeleteSchedule}
-              onSyncDownloadSources={handleSyncPersonDownloadSources}
-              onToggleFollow={handleToggleFollowPerson}
-              onToggleFavoritePerson={handleToggleFavoritePerson}
-              onManageIdentity={(p) => setIdentityDrawerPersonId(p.id)}
-              onOpenLightbox={(idx) => openLightbox(profileMedia, idx)}
-              onToggleFavoriteMedia={handleToggleMediaFavorite}
-            />
-          )}
+                  setProfileMediaPage(1);
+                }}
+                onViewModeChange={handleMediaViewModeChange}
+                onPageChange={setProfileMediaPage}
+                onStashPageChange={setProfileStashPage}
+                onMonitorWhisparr={handleMonitorWhisparr}
+                onTriggerWhisparrSearch={handleTriggerWhisparrSearch}
+                onRunDownloadSource={handleRunScheduleNow}
+                onUpdateDownloadSource={handleUpdateSchedule}
+                onCreateDownloadSource={handleCreateSchedule}
+                onDeleteDownloadSource={handleDeleteSchedule}
+                onSyncDownloadSources={handleSyncPersonDownloadSources}
+                onToggleFollow={handleToggleFollowPerson}
+                onToggleFavoritePerson={handleToggleFavoritePerson}
+                onManageIdentity={(p) => setIdentityDrawerPersonId(p.id)}
+                onDiscoverSources={(p) => {
+                  setAddModalInitialQuery(p.display_name);
+                  setAddModalOpen(true);
+                }}
+                onOpenLightbox={(idx) => openLightbox(profileMedia, idx)}
+                onToggleFavoriteMedia={handleToggleMediaFavorite}
+              />
+            )}
 
-          {section === 'people' && activePersonId === null && (
-            <PeopleDirectoryView
-              people={peoplePageData.items}
-              total={peoplePageData.total}
-              page={peoplePageData.page}
-              totalPages={peoplePageData.totalPages}
-              loading={peopleLoading}
-              searchQuery={peopleSearch}
-              followedOnly={peopleFollowedOnly}
-              sortBy={peopleSortBy}
-              sortDir={peopleSortDir}
-              onSearchChange={(q) => {
-                setPeopleSearch(q);
-                setPeoplePage(1);
-              }}
-              onFollowedOnlyChange={(val) => {
-                setPeopleFollowedOnly(val);
-                setPeoplePage(1);
-              }}
-              onSortChange={(field, dir) => {
-                setPeopleSortBy(field);
-                setPeopleSortDir(dir);
-                setPeoplePage(1);
-              }}
-              onPageChange={setPeoplePage}
-              onSelectPerson={openPersonProfile}
-              onToggleFollow={handleToggleFollowPerson}
-              onToggleFavorite={handleToggleFavoritePerson}
-              onAddSubject={() => setAddModalOpen(true)}
-            />
-          )}
+            {section === 'people' && activePersonId === null && (
+              <PeopleDirectoryView
+                people={peoplePageData.items}
+                total={peoplePageData.total}
+                page={peoplePageData.page}
+                totalPages={peoplePageData.totalPages}
+                loading={peopleLoading}
+                searchQuery={peopleSearch}
+                followedOnly={peopleFollowedOnly}
+                sortBy={peopleSortBy}
+                sortDir={peopleSortDir}
+                onSearchChange={(q) => {
+                  setPeopleSearch(q);
+                  setPeoplePage(1);
+                }}
+                onFollowedOnlyChange={(val) => {
+                  setPeopleFollowedOnly(val);
+                  setPeoplePage(1);
+                }}
+                onSortChange={(field, dir) => {
+                  setPeopleSortBy(field);
+                  setPeopleSortDir(dir);
+                  setPeoplePage(1);
+                }}
+                onPageChange={setPeoplePage}
+                onSelectPerson={openPersonProfile}
+                onToggleFollow={handleToggleFollowPerson}
+                onToggleFavorite={handleToggleFavoritePerson}
+                onAddSubject={() => setAddModalOpen(true)}
+              />
+            )}
 
-          {section === 'discover' && (
-            <DiscoverView
-              cards={discoverCards}
-              category={discoverCategory}
-              page={discoverPage}
-              hideFollowed={discoverHideFollowed}
-              searchQuery={discoverSearchQuery}
-              isSearchMode={Boolean(discoverSearchQuery.trim())}
-              loading={discoverLoading}
-              warnings={discoverWarnings}
-              providers={discoverProviders}
-              boards={discoverBoards}
-              activeBoardId={activeDiscoverBoardId}
-              filters={discoverFilters}
-              onCategoryChange={(cat) => {
-                setDiscoverCategory(cat);
-                setDiscoverPage(1);
-              }}
-              onPageChange={setDiscoverPage}
-              onHideFollowedChange={(val) => {
-                setDiscoverHideFollowed(val);
-                setDiscoverPage(1);
-              }}
-              onSearchSubmit={(q) => {
-                setDiscoverSearchQuery(q);
-                setDiscoverPage(1);
-              }}
-              onClearSearch={() => {
-                setDiscoverSearchQuery('');
-                setDiscoverPage(1);
-              }}
-              onRefresh={() => void loadDiscover()}
-              onSelectBoard={handleSelectDiscoverBoard}
-              onFiltersChange={handleDiscoverFiltersChange}
-              onClearFilters={handleClearDiscoverFilters}
-              onCreateBoard={handleCreateDiscoverBoard}
-              onUpdateBoard={handleUpdateDiscoverBoard}
-              onDeleteBoard={handleDeleteDiscoverBoard}
-              onResetBoards={handleResetDiscoverBoards}
-              onPreviewProfile={handlePreviewDiscoverProfile}
-              onFollow={handleFollowDiscoveredSubject}
-              onOpenPerson={openPersonProfile}
-              onOpenProvidersSettings={() => navigateSettingsTab('providers')}
-            />
-          )}
+            {section === 'discover' && (
+              <DiscoverView
+                cards={discoverCards}
+                category={discoverCategory}
+                page={discoverPage}
+                hideFollowed={discoverHideFollowed}
+                searchQuery={discoverSearchQuery}
+                isSearchMode={Boolean(discoverSearchQuery.trim())}
+                viewMode={discoverViewMode}
+                loading={discoverLoading}
+                warnings={discoverWarnings}
+                providers={discoverProviders}
+                boards={discoverBoards}
+                activeBoardId={activeDiscoverBoardId}
+                filters={discoverFilters}
+                onCategoryChange={(cat) => {
+                  setDiscoverCategory(cat);
+                  setDiscoverPage(1);
+                }}
+                onPageChange={setDiscoverPage}
+                onHideFollowedChange={(val) => {
+                  setDiscoverHideFollowed(val);
+                  setDiscoverPage(1);
+                }}
+                onViewModeChange={handleDiscoverViewModeChange}
+                onSearchSubmit={(q) => {
+                  setDiscoverSearchQuery(q);
+                  setDiscoverPage(1);
+                }}
+                onClearSearch={() => {
+                  setDiscoverSearchQuery('');
+                  setDiscoverPage(1);
+                }}
+                onRefresh={() => void loadDiscover()}
+                onSelectBoard={handleSelectDiscoverBoard}
+                onFiltersChange={handleDiscoverFiltersChange}
+                onClearFilters={handleClearDiscoverFilters}
+                onCreateBoard={handleCreateDiscoverBoard}
+                onUpdateBoard={handleUpdateDiscoverBoard}
+                onDeleteBoard={handleDeleteDiscoverBoard}
+                onResetBoards={handleResetDiscoverBoards}
+                onPreviewProfile={handlePreviewDiscoverProfile}
+                onFollow={handleFollowDiscoveredSubject}
+                onOpenPerson={openPersonProfile}
+                onOpenProvidersSettings={() => navigateSettingsTab('providers')}
+              />
+            )}
 
-          {section === 'tags' && (
-            <TagsView
-              tags={hubTags}
-              loading={hubTagsLoading}
-              stashConfigured={Boolean(
-                integrationsConfig.stash.enabled && integrationsConfig.stash.url,
-              )}
-              onSyncTags={handleSyncHubTags}
-              onCreateTag={handleCreateHubTag}
-              onDeleteTag={handleDeleteHubTag}
-              onLoadTagDetail={handleLoadTagDetail}
-              onOpenTagInFeed={(tagName) => {
-                setFeedScope('all');
-                setFeedTag(tagName);
-                setFeedPage(1);
-                setSection('feed');
-                setActivePersonId(null);
-                pushRouteUrl(buildRouteHref({ section: 'feed', feedTag: tagName }));
-              }}
-              onOpenPerson={openPersonProfile}
-              onOpenLightbox={openLightbox}
-              onOpenIntegrationsSettings={() => navigateSettingsTab('integrations')}
-            />
-          )}
+            {section === 'tags' && (
+              <TagsView
+                tags={hubTags}
+                loading={hubTagsLoading}
+                stashConfigured={Boolean(
+                  integrationsConfig.stash.enabled && integrationsConfig.stash.url,
+                )}
+                onSyncTags={handleSyncHubTags}
+                onCreateTag={handleCreateHubTag}
+                onDeleteTag={handleDeleteHubTag}
+                onLoadTagDetail={handleLoadTagDetail}
+                onOpenTagInFeed={(tagName) => {
+                  setFeedScope('all');
+                  setFeedTag(tagName);
+                  setFeedPage(1);
+                  setSection('feed');
+                  setActivePersonId(null);
+                  pushRouteUrl(buildRouteHref({ section: 'feed', feedTag: tagName }));
+                }}
+                onOpenPerson={openPersonProfile}
+                onOpenLightbox={openLightbox}
+                onOpenIntegrationsSettings={() => navigateSettingsTab('integrations')}
+              />
+            )}
 
-          {section === 'downloads' && (
-            <DownloadsView
-              jobs={downloadJobs}
-              expandedJobLogs={expandedJobLogs}
-              loading={downloadsLoading}
-              cookiesConfigured={cookiesStatus.exists}
-              people={allPeopleOptions}
-              profiles={downloadProfiles}
-              schedules={downloadSchedules}
-              activeTab={downloadsTab}
-              onTabChange={navigateDownloadsTab}
-              onOpenAddModal={() => setAddDownloadOpen(true)}
-              onRefresh={() => void refreshDownloadQueue()}
-              onExpandJob={handleExpandDownloadJob}
-              onRetryJob={handleRetryDownloadJob}
-              onCancelJob={handleCancelDownloadJob}
-              onOpenCookiesSettings={() => navigateSettingsTab('cookies')}
-              onOpenSourcesSettings={() => navigateSettingsTab('sources_yaml')}
-              onCreateProfile={handleCreateDownloadProfile}
-              onUpdateProfile={handleUpdateDownloadProfile}
-              onDeleteProfile={handleDeleteDownloadProfile}
-              onResetProfiles={handleResetDownloadProfiles}
-              onCreateSchedule={handleCreateSchedule}
-              onUpdateSchedule={handleUpdateSchedule}
-              onDeleteSchedule={handleDeleteSchedule}
-              onRunScheduleNow={handleRunScheduleNow}
-            />
-          )}
+            {section === 'downloads' && (
+              <DownloadsView
+                jobs={downloadJobs}
+                expandedJobLogs={expandedJobLogs}
+                loading={downloadsLoading}
+                cookiesConfigured={cookiesStatus.exists}
+                people={allPeopleOptions}
+                profiles={downloadProfiles}
+                schedules={downloadSchedules}
+                activeTab={downloadsTab}
+                onTabChange={navigateDownloadsTab}
+                onOpenAddModal={() => setAddDownloadOpen(true)}
+                onRefresh={() => void refreshDownloadQueue()}
+                onExpandJob={handleExpandDownloadJob}
+                onRetryJob={handleRetryDownloadJob}
+                onCancelJob={handleCancelDownloadJob}
+                onOpenCookiesSettings={() => navigateSettingsTab('cookies')}
+                onOpenSourcesSettings={() => navigateSettingsTab('sources_yaml')}
+                onCreateProfile={handleCreateDownloadProfile}
+                onUpdateProfile={handleUpdateDownloadProfile}
+                onDeleteProfile={handleDeleteDownloadProfile}
+                onResetProfiles={handleResetDownloadProfiles}
+                onCreateSchedule={handleCreateSchedule}
+                onUpdateSchedule={handleUpdateSchedule}
+                onDeleteSchedule={handleDeleteSchedule}
+                onRunScheduleNow={handleRunScheduleNow}
+              />
+            )}
 
-          {section === 'settings' && (
-            <div className="space-y-8">
-              <div className="flex flex-wrap items-center gap-1 self-start rounded-lg border border-zinc-800/80 bg-[#121215] p-1 w-fit">
-                {(
-                  [
-                    { id: 'preferences', label: 'Library' },
-                    { id: 'providers', label: 'Providers' },
-                    { id: 'integrations', label: 'Stash & Whisparr' },
-                    { id: 'download_profiles', label: 'Download Sources' },
-                    { id: 'scanner', label: 'Library Scanner' },
-                    { id: 'classifier', label: 'Stage 1 Classifier' },
-                    { id: 'sources_yaml', label: 'sources.yaml' },
-                    { id: 'cookies', label: 'cookies.txt' },
-                    { id: 'architecture', label: 'System & Volumes' },
-                  ] as const
-                ).map((tab) => (
-                  <a
-                    key={tab.id}
-                    href={settingsTabHref(tab.id)}
-                    onClick={(e) => {
-                      if (isModifiedClick(e)) return;
-                      e.preventDefault();
-                      navigateSettingsTab(tab.id);
-                    }}
-                    aria-current={settingsTab === tab.id ? 'page' : undefined}
-                    className={`whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
-                      settingsTab === tab.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    {tab.label}
-                  </a>
-                ))}
-              </div>
+            {section === 'settings' && (
+              <div className="space-y-8">
+                <div className="flex w-fit flex-wrap items-center gap-1 self-start rounded-lg border border-zinc-800/80 bg-[#111114] p-1">
+                  {(
+                    [
+                      { id: 'preferences', label: 'Library' },
+                      { id: 'providers', label: 'Providers' },
+                      { id: 'integrations', label: 'Stash & Whisparr' },
+                      { id: 'download_profiles', label: 'Download Sources' },
+                      { id: 'scanner', label: 'Library Scanner' },
+                      { id: 'classifier', label: 'Stage 1 Classifier' },
+                      { id: 'sources_yaml', label: 'sources.yaml' },
+                      { id: 'cookies', label: 'cookies.txt' },
+                      { id: 'architecture', label: 'System & Volumes' },
+                    ] as const
+                  ).map((tab) => (
+                    <a
+                      key={tab.id}
+                      href={settingsTabHref(tab.id)}
+                      onClick={(e) => {
+                        if (isModifiedClick(e)) return;
+                        e.preventDefault();
+                        navigateSettingsTab(tab.id);
+                      }}
+                      aria-current={settingsTab === tab.id ? 'page' : undefined}
+                      className={`whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
+                        settingsTab === tab.id
+                          ? 'bg-[#D6B46C]/15 text-[#E5C989] ring-1 ring-inset ring-[#D6B46C]/35'
+                          : 'text-zinc-400 hover:text-zinc-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </a>
+                  ))}
+                </div>
 
               {settingsTab === 'preferences' && (
                 <LibraryPreferencesView
@@ -3410,6 +4045,7 @@ export default function App() {
               )}
             </div>
           )}
+          </div>
         </main>
       </div>
 
@@ -3440,12 +4076,36 @@ export default function App() {
         onDeleteExternalId={handleDeleteExternalId}
       />
 
-      {/* Add New Subject Modal */}
+      {/* Add New Subject & Auto-Discovery Modal */}
       <AddSubjectModal
         open={addModalOpen}
-        onClose={() => setAddModalOpen(false)}
-        onCreate={handleCreatePerson}
+        initialQuery={addModalInitialQuery}
+        onClose={() => {
+          setAddModalOpen(false);
+          setAddModalInitialQuery('');
+        }}
+        onPreviewDiscovery={handlePreviewSubjectDiscovery}
+        onConfirmDiscovery={handleConfirmSubjectDiscovery}
+        onCreateManual={handleCreatePerson}
       />
+
+      {discoveryToast && (
+        <div
+          role="status"
+          className="fixed bottom-5 right-5 z-50 flex items-center gap-3 rounded-xl border border-[#D6B46C]/45 bg-[#121216]/95 px-4 py-3 text-xs font-medium text-zinc-100 shadow-2xl shadow-black/70 backdrop-blur-md"
+        >
+          <span className="h-2 w-2 rounded-full bg-[#E11D48]" />
+          <span>{discoveryToast}</span>
+          <button
+            type="button"
+            onClick={() => setDiscoveryToast(null)}
+            className="text-zinc-400 transition-colors hover:text-white"
+            aria-label="Dismiss notification"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
 
       {/* Phase 3: Add Download Modal */}
       <AddDownloadModal

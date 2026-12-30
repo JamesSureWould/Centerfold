@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+import re
 import tempfile
 from pathlib import Path
 from typing import Any, Callable, Coroutine
+from urllib.parse import urlparse
 
 from app.db.repositories import (
     DuplicateEntityError,
@@ -22,10 +25,11 @@ from app.providers.base import (
     ProviderRegistry,
     ProviderSearchResult,
 )
+from app.providers.reddit import build_reddit_search_fallback, sanitize_subreddit_name
 from app.services.download_profiles import DownloadProfilesStore
 from app.services.downloader import InvalidDownloadUrlError, validate_download_url
 from app.services.media_processor import MediaProcessor
-from app.services.person_sources import sync_person_download_sources
+from app.services.person_sources import detect_sources_for_person, is_safe_public_url, sync_person_download_sources
 from app.services.worker import BackgroundWorker
 from app.storage import StorageManager, safe_resolve, sanitize_filename, sanitize_path_segment
 
@@ -265,7 +269,7 @@ class DiscoveryService:
         person_name: str,
         avatar_url: str,
     ) -> bool:
-        """Safely download portrait image into /media/People/<Name>/_General/Photos/, cache thumbnail, and set avatar."""
+        """Safely download portrait image into /media/People/<Name>/Gallery/Photos/, cache thumbnail, and set avatar."""
         try:
             clean_url, _ = validate_download_url(avatar_url)
         except InvalidDownloadUrlError:
@@ -315,7 +319,7 @@ class DiscoveryService:
                 media_kind="image",
                 probe=probe,
             )
-            source_id = self.media_repo.get_or_create_source("_General", category="general")
+            source_id = self.media_repo.get_or_create_source("Gallery", category="general")
             media_id, _ = self.media_repo.upsert_scanned_media(
                 library_section="people",
                 person_id=person_id,
@@ -365,7 +369,7 @@ class DiscoveryService:
           1. Fetch rich metadata profile from the provider (or resolved provider)
           2. Create a new Person record OR merge bio, aliases, and external_ids into an existing one
           3. Ensure /media/People/<Name>/ folder exists on disk
-          4. Import portrait into _General/Photos and set avatar_media_id if missing
+          4. Import portrait into Gallery/Photos and set avatar_media_id if missing
           5. Optionally enqueue initial gallery-dl/yt-dlp downloads from linked social/source URLs
         """
         profile = await self._fetch_profile(
@@ -515,4 +519,413 @@ class DiscoveryService:
             "avatar_imported": avatar_imported,
             "queued_jobs": queued_jobs,
             "auto_created_schedules": auto_created_schedules,
+        }
+
+    # ------------------------------------------------------------------
+    # Subject-First Add Flow: Babepedia + Reddit Subreddit Auto-Discovery
+    # ------------------------------------------------------------------
+
+    @staticmethod
+    def _validate_babepedia_url(raw_url: str | None) -> str | None:
+        if not raw_url:
+            return None
+        try:
+            clean_url, host = validate_download_url(raw_url)
+        except InvalidDownloadUrlError:
+            return None
+        clean_host = host.lower().removeprefix("www.")
+        if clean_host != "babepedia.com":
+            return None
+        parsed = urlparse(clean_url)
+        if parsed.scheme.lower() != "https" or not parsed.path.startswith("/babe/"):
+            return None
+        return clean_url
+
+    @staticmethod
+    def _sanitize_babepedia_slug(raw_slug: str | None) -> str | None:
+        cleaned = (raw_slug or "").strip().strip("/")
+        if not cleaned or len(cleaned) > 120:
+            return None
+        if not re.fullmatch(r"[A-Za-z0-9._'\-%+]+", cleaned):
+            return None
+        return cleaned
+
+    async def lookup_subject_enrichment(
+        self,
+        *,
+        name: str,
+        babepedia_slug: str | None = None,
+        max_subreddits: int = 3,
+    ) -> dict[str, Any]:
+        """
+        Preview backend discovery before adding a subject:
+          1. Search Babepedia (or load a selected Babepedia slug) for portrait, bio, aliases, gallery count & socials.
+          2. Discover up to 3 closest active Reddit subreddits (+ Reddit search fallback).
+          3. Check whether this subject already exists in the local library.
+        """
+        query_name = re.sub(r"\s+", " ", (name or "").strip())
+        if not query_name:
+            raise ValueError("Please enter a subject name to search.")
+
+        warnings: list[str] = []
+        babepedia_provider = self.registry.get("babepedia")
+        reddit_provider = self.registry.get("reddit")
+
+        async def _lookup_babepedia() -> tuple[ProviderProfile | None, list[ProviderSearchResult]]:
+            if babepedia_provider is None:
+                return None, []
+            candidates: list[ProviderSearchResult] = []
+            try:
+                candidates = await babepedia_provider.search(query_name, limit=6)
+            except Exception as exc:
+                logger.warning("Babepedia search failed for '%s': %s", query_name, exc)
+                warnings.append("Babepedia search could not be reached right now.")
+
+            target_slug = self._sanitize_babepedia_slug(babepedia_slug)
+            if not target_slug and candidates:
+                target_slug = self._sanitize_babepedia_slug(candidates[0].external_id)
+
+            profile: ProviderProfile | None = None
+            if target_slug:
+                try:
+                    profile = await babepedia_provider.get_profile(target_slug)
+                except Exception as exc:
+                    logger.warning("Babepedia profile fetch failed for '%s': %s", target_slug, exc)
+                    warnings.append("Could not load full Babepedia profile details.")
+            return profile, candidates
+
+        async def _lookup_reddit(target_name: str, aliases: list[str]) -> dict[str, Any]:
+            if reddit_provider is None or not hasattr(reddit_provider, "find_subreddits_for_person"):
+                fb = build_reddit_search_fallback(target_name)
+                fb["recommended"] = True
+                return {"subreddits": [], "search_fallback": fb, "warnings": []}
+            return await reddit_provider.find_subreddits_for_person(
+                target_name,
+                aliases=aliases,
+                max_subreddits=max_subreddits,
+            )
+
+        # Query Babepedia & initial Reddit subreddit search concurrently for low latency
+        babe_task = asyncio.create_task(_lookup_babepedia())
+        reddit_task = asyncio.create_task(_lookup_reddit(query_name, []))
+        (babe_profile, babe_candidates), reddit_data = await asyncio.gather(babe_task, reddit_task)
+
+        effective_name = babe_profile.display_name if babe_profile else query_name
+        effective_aliases = list(babe_profile.aliases) if babe_profile else []
+
+        # If Babepedia resolved a canonical name/aliases and initial Reddit search found < max_subreddits,
+        # run one fast refinement pass with the Babepedia canonical name & aliases.
+        if (
+            babe_profile is not None
+            and len(reddit_data.get("subreddits") or []) < max_subreddits
+            and (
+                effective_name.lower() != query_name.lower()
+                or bool(effective_aliases)
+            )
+        ):
+            refined = await _lookup_reddit(effective_name, effective_aliases)
+            if len(refined.get("subreddits") or []) >= len(reddit_data.get("subreddits") or []):
+                reddit_data = refined
+
+        for w in reddit_data.get("warnings") or []:
+            if w and w not in warnings:
+                warnings.append(w)
+
+        # Serialize Babepedia match & alternative candidates
+        babepedia_match: dict[str, Any] | None = None
+        social_sources: list[dict[str, Any]] = []
+        if babe_profile is not None:
+            raw_meta = babe_profile.raw_metadata or {}
+            gallery_portraits = [
+                str(u) for u in (raw_meta.get("gallery_portraits") or []) if isinstance(u, str) and u.strip()
+            ]
+            profile_url = self._validate_babepedia_url(
+                f"https://www.babepedia.com/babe/{babe_profile.external_id}"
+            )
+            babepedia_match = {
+                "slug": babe_profile.external_id,
+                "display_name": babe_profile.display_name,
+                "profile_url": profile_url,
+                "avatar_url": babe_profile.avatar_url,
+                "cover_url": babe_profile.cover_url or babe_profile.avatar_url,
+                "bio": babe_profile.bio,
+                "birthdate": babe_profile.birthdate,
+                "country": babe_profile.country,
+                "aliases": list(babe_profile.aliases),
+                "gallery_portraits": gallery_portraits[:6],
+                "gallery_count": max(len(gallery_portraits), 1 if babe_profile.avatar_url else 0),
+                "external_ids": [ext.to_dict() for ext in babe_profile.external_ids],
+                "source_urls": list(babe_profile.source_urls),
+            }
+            # Extract validated downloadable social links (Instagram, Twitter/X, TikTok, etc.)
+            pseudo_person = {
+                "id": 0,
+                "display_name": babe_profile.display_name,
+                "external_ids": [ext.to_dict() for ext in babe_profile.external_ids],
+            }
+            detected_socials = detect_sources_for_person(
+                pseudo_person,
+                download_profiles=self.download_profiles,
+                extra_source_urls=babe_profile.source_urls,
+            )
+            for ds in detected_socials:
+                social_sources.append(
+                    {
+                        "source_slug": ds.source_slug,
+                        "display_name": ds.display_name,
+                        "url": ds.url,
+                        "handle": ds.handle,
+                    }
+                )
+
+        candidate_cards = [
+            {
+                "slug": c.external_id,
+                "display_name": c.display_name,
+                "thumbnail_url": c.thumbnail_url,
+                "country": c.country,
+                "summary": c.summary,
+                "url": c.url,
+            }
+            for c in babe_candidates[:6]
+        ]
+
+        # Local library duplicate check
+        ext_map, name_map = self._build_local_lookup()
+        local_match: dict[str, Any] | None = None
+        if babe_profile is not None:
+            local_match = self._match_profile_local(babe_profile, ext_map, name_map)
+        if local_match is None:
+            local_match = name_map.get(normalize_alias(effective_name)) or name_map.get(
+                normalize_alias(query_name)
+            )
+
+        return {
+            "query": query_name,
+            "resolved_name": effective_name,
+            "babepedia": babepedia_match,
+            "babepedia_candidates": candidate_cards,
+            "reddit_subreddits": reddit_data.get("subreddits") or [],
+            "reddit_search_fallback": reddit_data.get("search_fallback"),
+            "social_sources": social_sources,
+            "existing_person": (
+                {
+                    "id": local_match["id"],
+                    "display_name": local_match["display_name"],
+                    "is_followed": local_match["is_followed"],
+                }
+                if local_match is not None
+                else None
+            ),
+            "warnings": warnings,
+        }
+
+    async def provision_subject_with_discovery(
+        self,
+        *,
+        display_name: str,
+        bio: str = "",
+        birthdate: str | None = None,
+        country: str | None = None,
+        aliases: list[str] | None = None,
+        babepedia_slug: str | None = None,
+        babepedia_profile_url: str | None = None,
+        avatar_url: str | None = None,
+        pull_babepedia: bool = True,
+        babepedia_max_items: int | None = None,
+        selected_subreddits: list[str] | None = None,
+        include_reddit_search_fallback: bool = False,
+        reddit_search_url: str | None = None,
+        selected_social_urls: list[str] | None = None,
+        external_ids: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """
+        Confirm & create/enrich a subject from the Add Subject preview flow:
+          1. Create or safely merge the Person record with bio, aliases, and external IDs.
+          2. Create /data/People/<Display Name>/ folder on disk.
+          3. If pull_babepedia=True: immediately import primary portrait into Gallery/Photos
+             and queue a background gallery-dl download job for the Babepedia profile URL.
+          4. Stage selected Reddit subreddits, optional Reddit search fallback, and social URLs
+             as ready-to-run download sources (enabled=False) on the person's profile.
+        """
+        clean_name = re.sub(r"\s+", " ", (display_name or "").strip())
+        if not clean_name:
+            raise ValueError("display_name cannot be empty.")
+
+        clean_aliases = [a.strip() for a in (aliases or []) if a and a.strip()]
+        clean_slug = self._sanitize_babepedia_slug(babepedia_slug)
+        safe_babe_url = self._validate_babepedia_url(babepedia_profile_url)
+        if not safe_babe_url and clean_slug:
+            safe_babe_url = self._validate_babepedia_url(f"https://www.babepedia.com/babe/{clean_slug}")
+
+        merged_ext_ids: list[dict[str, Any]] = []
+        seen_ext: set[tuple[str, str]] = set()
+        if clean_slug:
+            merged_ext_ids.append(
+                {
+                    "provider": "babepedia_slug",
+                    "external_id": clean_slug,
+                    "url": safe_babe_url,
+                    "metadata": {},
+                }
+            )
+            seen_ext.add(("babepedia_slug", clean_slug.lower()))
+
+        for item in external_ids or []:
+            prov = str(item.get("provider") or "").strip().lower()
+            ext_val = str(item.get("external_id") or "").strip()
+            if not prov or not ext_val:
+                continue
+            key = (prov, ext_val.lower())
+            if key in seen_ext:
+                continue
+            seen_ext.add(key)
+            merged_ext_ids.append(
+                {
+                    "provider": prov,
+                    "external_id": ext_val,
+                    "url": item.get("url"),
+                    "metadata": item.get("metadata") if isinstance(item.get("metadata"), dict) else {},
+                }
+            )
+
+        # Check for existing person by babepedia_slug or normalized name/alias
+        ext_map, name_map = self._build_local_lookup()
+        existing_match: dict[str, Any] | None = None
+        if clean_slug:
+            existing_match = ext_map.get(("babepedia_slug", clean_slug.lower()))
+        if existing_match is None:
+            existing_match = name_map.get(normalize_alias(clean_name))
+        if existing_match is None:
+            for a in clean_aliases:
+                existing_match = name_map.get(normalize_alias(a))
+                if existing_match is not None:
+                    break
+
+        created = False
+        merged = False
+        if existing_match is None:
+            person = self.people_repo.create_person(
+                display_name=clean_name,
+                bio=(bio or "").strip(),
+                birthdate=birthdate,
+                country=country,
+                is_followed=True,
+                aliases=clean_aliases,
+                external_ids=merged_ext_ids,
+            )
+            created = True
+        else:
+            person_id = int(existing_match["id"])
+            current = self.people_repo.get_person(person_id)
+            updates: dict[str, Any] = {"is_followed": True}
+            if not current.get("bio") and bio and bio.strip():
+                updates["bio"] = bio.strip()
+            if not current.get("birthdate") and birthdate:
+                updates["birthdate"] = birthdate
+            if not current.get("country") and country:
+                updates["country"] = country
+            person = self.people_repo.update_person(person_id, updates)
+
+            for alias in clean_aliases:
+                try:
+                    person = self.people_repo.add_alias(person_id, alias)
+                except (DuplicateEntityError, ValueError):
+                    pass
+
+            for ext in merged_ext_ids:
+                try:
+                    person = self.people_repo.add_external_id(
+                        person_id,
+                        provider=str(ext["provider"]),
+                        external_id=str(ext["external_id"]),
+                        url=ext.get("url"),
+                        metadata=ext.get("metadata") or {},
+                    )
+                except (DuplicateEntityError, ValueError):
+                    pass
+            merged = True
+
+        # Ensure /data/People/<Name>/ folder exists
+        safe_person_folder = sanitize_path_segment(person["display_name"], fallback="Unknown Person")
+        person_dir = safe_resolve(self.storage.people_dir, safe_person_folder)
+        person_dir.mkdir(parents=True, exist_ok=True)
+        folder_rel = self.storage.relative_media_path(person_dir)
+
+        # Immediate Babepedia pull: import cover portrait right away + queue gallery-dl Babepedia download
+        avatar_imported = False
+        queued_jobs: list[dict[str, Any]] = []
+        if pull_babepedia:
+            if avatar_url and not person.get("avatar_media_id"):
+                avatar_imported = await self._import_portrait(
+                    person_id=int(person["id"]),
+                    person_name=str(person["display_name"]),
+                    avatar_url=avatar_url,
+                )
+                if avatar_imported:
+                    person = self.people_repo.get_person(int(person["id"]))
+
+            if safe_babe_url and self.worker is not None:
+                queued_jobs = await self.worker.enqueue_downloads(
+                    urls=[safe_babe_url],
+                    person_id=int(person["id"]),
+                    person_name=str(person["display_name"]),
+                    source_override="Babepedia",
+                    tool="gallery-dl",
+                    max_items=babepedia_max_items if (babepedia_max_items and babepedia_max_items > 0) else None,
+                )
+        elif avatar_url and not person.get("avatar_media_id"):
+            # Even when full Babepedia gallery pull is unchecked, still import her cover portrait if available
+            avatar_imported = await self._import_portrait(
+                person_id=int(person["id"]),
+                person_name=str(person["display_name"]),
+                avatar_url=avatar_url,
+            )
+            if avatar_imported:
+                person = self.people_repo.get_person(int(person["id"]))
+
+        # Build validated list of staged download URLs (subreddits + optional Reddit search fallback + socials)
+        staged_urls: list[str] = []
+        for raw_sub in selected_subreddits or []:
+            safe_sub = sanitize_subreddit_name(raw_sub)
+            if safe_sub:
+                sub_url = f"https://www.reddit.com/r/{safe_sub}/"
+                if sub_url not in staged_urls:
+                    staged_urls.append(sub_url)
+
+        if include_reddit_search_fallback:
+            fallback_candidate = reddit_search_url or build_reddit_search_fallback(person["display_name"])["url"]
+            validated_fb = is_safe_public_url(fallback_candidate)
+            if validated_fb is not None and validated_fb[1] == "reddit.com":
+                if validated_fb[0] not in staged_urls:
+                    staged_urls.append(validated_fb[0])
+
+        for raw_social in selected_social_urls or []:
+            validated_soc = is_safe_public_url(str(raw_social))
+            if validated_soc is not None and validated_soc[0] not in staged_urls:
+                staged_urls.append(validated_soc[0])
+
+        staged_sources: list[dict[str, Any]] = []
+        if self.schedules_repo is not None and staged_urls:
+            # Stage ONLY the user-selected URLs explicitly (avoiding unwanted unselected social links)
+            staged_person_shell = {
+                "id": int(person["id"]),
+                "display_name": str(person["display_name"]),
+                "external_ids": [],
+            }
+            staged_sources = sync_person_download_sources(
+                staged_person_shell,
+                schedules_repo=self.schedules_repo,
+                download_profiles=self.download_profiles,
+                extra_source_urls=staged_urls,
+            )
+
+        return {
+            "person": person,
+            "created": created,
+            "merged": merged,
+            "folder_path": f"/data/{folder_rel}",
+            "avatar_imported": avatar_imported,
+            "queued_jobs": queued_jobs,
+            "staged_sources": staged_sources,
         }

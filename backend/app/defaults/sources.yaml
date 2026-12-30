@@ -7,8 +7,8 @@
 #
 # Destination layout invariant:
 #   Identified person + matched source -> /media/People/<Person Name>/<Source Name>/<Clean Filename>
-#   Identified person + unknown source -> /media/People/<Person Name>/_General/Photos/ (images)
-#                                      -> /media/People/<Person Name>/_General/Clips/  (videos/GIFs)
+#   Identified person + unknown source -> /media/People/<Person Name>/Gallery/Photos/ (images)
+#                                      -> /media/People/<Person Name>/Gallery/Clips/  (videos/GIFs)
 #   Unattributed media                 -> /media/_Unsorted/<Clean Filename>
 
 version: 1

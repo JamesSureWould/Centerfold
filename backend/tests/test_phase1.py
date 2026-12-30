@@ -75,7 +75,7 @@ class Phase1CoreInvariantsTest(unittest.TestCase):
         )
         self.assertEqual(
             self.storage.relative_media_path(unknown_photo),
-            "People/Pamela Anderson/_General/Photos/candid_01.jpg",
+            "People/Pamela Anderson/Gallery/Photos/candid_01.jpg",
         )
 
         unknown_clip = self.storage.resolve_destination_path(
@@ -85,7 +85,7 @@ class Phase1CoreInvariantsTest(unittest.TestCase):
         )
         self.assertEqual(
             self.storage.relative_media_path(unknown_clip),
-            "People/Pamela Anderson/_General/Clips/interview_clip.mp4",
+            "People/Pamela Anderson/Gallery/Clips/interview_clip.mp4",
         )
 
         unsorted = self.storage.resolve_destination_path(
@@ -129,7 +129,7 @@ class Phase1CoreInvariantsTest(unittest.TestCase):
         self.assertEqual(moved.read_bytes(), payload)
 
     def test_future_proof_identity_schema_aliases_and_external_ids(self) -> None:
-        self.assertEqual(self.db.current_migration_version(), "005_job_max_items")
+        self.assertEqual(self.db.current_migration_version(), "006_rename_general_to_gallery")
         self.assertEqual(self.db.run_migrations(), [])
 
         created = self.people.create_person(
@@ -239,10 +239,10 @@ class Phase1CoreInvariantsTest(unittest.TestCase):
         # Verify _Inbox was strictly skipped
         self.assertFalse(any(p.startswith("_Inbox/") for p in by_path))
 
-        # Verify source detection & _General normalization
+        # Verify source detection & legacy _General -> Gallery normalization
         self.assertEqual(by_path["People/Pamela Anderson/Playboy/Playboy Shoot 12-1999 001.jpg"]["source_name"], "Playboy")
-        self.assertEqual(by_path["People/Pamela Anderson/_General/Photos/candid_001.jpg"]["source_name"], "_General")
-        self.assertEqual(by_path["People/Pamela Anderson/_General/Clips/clip_001.mp4"]["source_name"], "_General")
+        self.assertEqual(by_path["People/Pamela Anderson/_General/Photos/candid_001.jpg"]["source_name"], "Gallery")
+        self.assertEqual(by_path["People/Pamela Anderson/_General/Clips/clip_001.mp4"]["source_name"], "Gallery")
         self.assertEqual(by_path["Artists/Hajime Sorayama/chrome_study_01.png"]["library_section"], "artists")
         self.assertEqual(by_path["Artists/Hajime Sorayama/chrome_study_01.png"]["artist_name"], "Hajime Sorayama")
         self.assertEqual(by_path["_Unsorted/mystery_01.jpg"]["library_section"], "unsorted")

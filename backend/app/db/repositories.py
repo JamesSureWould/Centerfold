@@ -265,15 +265,15 @@ class PeopleRepository:
             rows = conn.execute(
                 """
                 SELECT
-                    COALESCE(s.name, '_General') AS name,
-                    COALESCE(s.slug, '_general') AS slug,
+                    COALESCE(s.name, 'Gallery') AS name,
+                    COALESCE(s.slug, 'gallery') AS slug,
                     COUNT(*) AS count
                 FROM media_items m
                 LEFT JOIN sources s ON s.id = m.source_id
                 WHERE m.person_id = ?
-                GROUP BY COALESCE(s.name, '_General'), COALESCE(s.slug, '_general')
+                GROUP BY COALESCE(s.name, 'Gallery'), COALESCE(s.slug, 'gallery')
                 ORDER BY
-                    CASE WHEN COALESCE(s.name, '_General') = '_General' THEN 1 ELSE 0 END ASC,
+                    CASE WHEN COALESCE(s.name, 'Gallery') = 'Gallery' THEN 1 ELSE 0 END ASC,
                     count DESC,
                     name ASC
                 """,
@@ -606,8 +606,13 @@ class MediaRepository:
 
     def get_or_create_source(self, name: str, category: str = "publication") -> int:
         clean_name = name.strip()
-        slug = "_general" if clean_name == "_General" else slugify(clean_name)
-        effective_category = "general" if clean_name == "_General" else category
+        if clean_name.lower() in ("_general", "gallery"):
+            clean_name = "Gallery"
+            slug = "gallery"
+            effective_category = "general"
+        else:
+            slug = slugify(clean_name)
+            effective_category = category
 
         with self.db.transaction() as conn:
             existing = conn.execute(
@@ -814,8 +819,8 @@ class MediaRepository:
             params.append(library_section)
         if source_name and source_name.strip().lower() != "all":
             clean_source = source_name.strip().lower()
-            if clean_source == "_general":
-                clauses.append("(LOWER(COALESCE(s.name, '_general')) = '_general')")
+            if clean_source in ("_general", "gallery"):
+                clauses.append("(LOWER(COALESCE(s.name, 'gallery')) IN ('gallery', '_general'))")
             else:
                 clauses.append("LOWER(s.name) = ?")
                 params.append(clean_source)
@@ -1024,7 +1029,7 @@ class MediaRepository:
     ) -> dict[str, Any]:
         """
         Reassign a media item to a Person/Source (or _Unsorted), physically moving the file
-        into /media/People/<Name>/<Source>/ (or _General/Photos|Clips) and updating SQLite atomically.
+        into /media/People/<Name>/<Source>/ (or Gallery/Photos|Clips) and updating SQLite atomically.
         """
         current = self.get_by_id(media_id)
         src_abs = safe_resolve(storage.media_dir, current["relative_path"])
@@ -1049,9 +1054,9 @@ class MediaRepository:
         if target_person_id is not None and target_person_name:
             target_section = "people"
             cleaned_source = (source_name or "").strip()
-            if not cleaned_source or cleaned_source.lower() == "_general":
+            if not cleaned_source or cleaned_source.lower() in ("_general", "gallery"):
                 effective_source_for_path = None
-                target_source_id = self.get_or_create_source("_General")
+                target_source_id = self.get_or_create_source("Gallery")
             else:
                 effective_source_for_path = cleaned_source
                 target_source_id = self.get_or_create_source(cleaned_source)

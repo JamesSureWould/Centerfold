@@ -179,7 +179,7 @@ class StagingPipeline:
       4. Runs multi-stage classifier (Stage 1 YAML rules -> Stage 2 LLM hook -> Stage 3 OCR hook)
          unless a user Source override was provided
       5. Renames cleanly and atomically moves into /media/People/<Name>/<Source>/
-         (or _General/Photos, _General/Clips, or _Unsorted/)
+         (or Gallery/Photos, Gallery/Clips, or _Unsorted/)
       6. Generates cached WebP thumbnails & hover previews in /config/cache/
       7. Cleans up /media/_Inbox/<job_id>/
     """
@@ -311,7 +311,7 @@ class StagingPipeline:
 
                     # 3. Multi-stage Source classification (or user Source override)
                     if clean_source_override:
-                        if clean_source_override.lower() == "_general":
+                        if clean_source_override.lower() in ("_general", "gallery"):
                             matched_source_name: str | None = None
                             matched_source_category = "general"
                             cls_stage = "user_override"
@@ -367,7 +367,7 @@ class StagingPipeline:
                     library_section = "people" if target_person_id is not None else "unsorted"
                     source_id: int | None = None
                     if library_section == "people":
-                        effective_source_label = matched_source_name or "_General"
+                        effective_source_label = matched_source_name or "Gallery"
                         source_id = self.media_repo.get_or_create_source(
                             effective_source_label,
                             category=matched_source_category if matched_source_name else "general",

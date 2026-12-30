@@ -249,7 +249,7 @@ export function ScannerView({
             <h3 className="font-editorial text-xl font-semibold text-white">No indexed files yet</h3>
             <p className="mx-auto mt-2 max-w-lg text-sm text-zinc-400">
               Place sample photos or clips inside <span className="font-mono text-zinc-300">/data/People/&lt;Name&gt;/&lt;Source&gt;/</span>{' '}
-              or <span className="font-mono text-zinc-300">_General/Photos/</span>, then click{' '}
+              or <span className="font-mono text-zinc-300">Gallery/Photos/</span>, then click{' '}
               <strong className="text-zinc-200">Scan Library</strong>.
             </p>
           </div>

@@ -8,11 +8,13 @@ import {
   Eye,
   FolderPlus,
   Layers,
+  LayoutGrid,
   Loader2,
   Pencil,
   Plus,
   RefreshCw,
   RotateCcw,
+  Rows3,
   Search,
   Settings,
   SlidersHorizontal,
@@ -32,6 +34,7 @@ import type {
   DiscoverProfilePreview,
   DiscoverProviderKey,
   DiscoverSort,
+  MediaViewMode,
   ProviderMeta,
   RedditTimeframe,
 } from '../types/centerfold';
@@ -45,6 +48,7 @@ interface DiscoverViewProps {
   hideFollowed: boolean;
   searchQuery: string;
   isSearchMode: boolean;
+  viewMode: MediaViewMode;
   loading: boolean;
   warnings: string[];
   providers: ProviderMeta[];
@@ -54,6 +58,7 @@ interface DiscoverViewProps {
   onCategoryChange: (cat: DiscoverCategory) => void;
   onPageChange: (page: number) => void;
   onHideFollowedChange: (val: boolean) => void;
+  onViewModeChange: (mode: MediaViewMode) => void;
   onSearchSubmit: (query: string) => void;
   onClearSearch: () => void;
   onRefresh: () => void;
@@ -209,6 +214,7 @@ export function DiscoverView({
   hideFollowed,
   searchQuery,
   isSearchMode,
+  viewMode,
   loading,
   warnings,
   providers,
@@ -218,6 +224,7 @@ export function DiscoverView({
   onCategoryChange,
   onPageChange,
   onHideFollowedChange,
+  onViewModeChange,
   onSearchSubmit,
   onClearSearch,
   onRefresh,
@@ -453,43 +460,49 @@ export function DiscoverView({
 
   return (
     <div className="space-y-7">
-      {/* Header */}
-      <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-editorial text-3xl font-semibold tracking-tight text-white">
-            Discover
-          </h1>
-          <p className="mt-1.5 text-sm text-zinc-400">
-            Browse trending subjects across TMDB, Babepedia, StashDB, and Reddit visual feeds, or
-            jump straight into focused Discover Boards with saved provider and age rules.
-          </p>
-        </div>
+      {/* Editorial Header */}
+      <header className="space-y-4">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#D6B46C]">
+              Talent &amp; Feed Scout
+            </p>
+            <h1 className="font-editorial mt-1 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+              Discover
+            </h1>
+            <p className="mt-1.5 max-w-2xl text-sm text-zinc-400">
+              Browse trending subjects across TMDB, Babepedia, StashDB, and Reddit visual feeds, or
+              jump straight into focused Discover Boards with saved provider and age rules.
+            </p>
+          </div>
 
-        <div className="flex items-center gap-2.5">
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#121215] px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </button>
-          <button
-            type="button"
-            onClick={onOpenProvidersSettings}
-            className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#121215] px-3.5 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-zinc-700 hover:bg-zinc-900"
-          >
-            <Settings className="h-3.5 w-3.5 text-rose-500" />
-            Configure Providers
-          </button>
+          <div className="flex items-center gap-2.5">
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#111114] px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-[#D6B46C]/50 hover:text-white disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              Refresh
+            </button>
+            <button
+              type="button"
+              onClick={onOpenProvidersSettings}
+              className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#111114] px-3.5 py-2 text-xs font-medium text-zinc-200 transition-colors hover:border-[#D6B46C]/50 hover:bg-[#17171D]"
+            >
+              <Settings className="h-3.5 w-3.5 text-[#D6B46C]" />
+              Configure Providers
+            </button>
+          </div>
         </div>
-      </div>
+        <div className="cf-gold-rule" />
+      </header>
 
       {/* Manual "Add Person" Multi-Provider Search Bar */}
       <form
         onSubmit={handleSearchFormSubmit}
-        className="rounded-xl border border-zinc-800/80 bg-[#121215] p-4 sm:p-5"
+        className="rounded-xl border border-zinc-800/80 bg-[#111114] p-4 sm:p-5"
       >
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center">
           <div className="relative flex-1">
@@ -499,7 +512,7 @@ export function DiscoverView({
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
               placeholder="Add Person — search across all enabled providers (TMDB, Babepedia, StashDB, Reddit)..."
-              className="w-full rounded-lg border border-zinc-800 bg-[#09090B] py-2.5 pl-10 pr-10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-rose-500/70 focus:outline-none"
+              className="w-full rounded-lg border border-zinc-800 bg-[#08080A] py-2.5 pl-10 pr-10 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-[#D6B46C] focus:outline-none"
             />
             {searchInput && (
               <button
@@ -519,7 +532,7 @@ export function DiscoverView({
           <button
             type="submit"
             disabled={loading}
-            className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-rose-600 px-5 py-2.5 text-sm font-medium text-white transition-colors hover:bg-rose-500 disabled:opacity-50"
+            className="inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg bg-[#E11D48] px-5 py-2.5 text-sm font-medium text-white shadow-lg shadow-rose-950/35 transition-colors hover:bg-[#F43F5E] disabled:opacity-50"
           >
             <UserPlus className="h-4 w-4" />
             Search Providers
@@ -538,7 +551,7 @@ export function DiscoverView({
                 setSearchInput('');
                 onClearSearch();
               }}
-              className="font-medium text-rose-400 hover:text-rose-300"
+              className="font-medium text-[#E5C989] hover:text-white"
             >
               Return to Feed
             </button>
@@ -547,11 +560,11 @@ export function DiscoverView({
       </form>
 
       {/* Discover Boards Switcher Bar */}
-      <section className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#121215] p-4">
+      <section className="space-y-3 rounded-xl border border-zinc-800/80 bg-[#111114] p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Layers className="h-4 w-4 text-rose-500" />
-            <h2 className="text-xs font-semibold uppercase tracking-wider text-zinc-300">
+            <Layers className="h-4 w-4 text-[#D6B46C]" />
+            <h2 className="text-xs font-semibold uppercase tracking-[0.16em] text-[#E5C989]">
               Discover Boards
             </h2>
             <span className="text-xs text-zinc-500">
@@ -565,7 +578,7 @@ export function DiscoverView({
                 type="button"
                 disabled={resettingBoards}
                 onClick={() => void handleResetBoardsClick()}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#09090B] px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white disabled:opacity-50"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#08080A] px-3 py-1.5 text-xs font-medium text-zinc-300 transition-colors hover:border-[#D6B46C]/50 hover:text-white disabled:opacity-50"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Restore Starter Boards
@@ -577,9 +590,9 @@ export function DiscoverView({
                 setEditingBoard(null);
                 setBoardModalOpen(true);
               }}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:border-rose-500/60 hover:text-white"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-700 bg-[#17171D] px-3 py-1.5 text-xs font-medium text-zinc-100 transition-colors hover:border-[#D6B46C]/60 hover:text-white"
             >
-              <Plus className="h-3.5 w-3.5 text-rose-400" />
+              <Plus className="h-3.5 w-3.5 text-[#D6B46C]" />
               New Board
             </button>
           </div>
@@ -601,8 +614,8 @@ export function DiscoverView({
                 }}
                 className={`inline-flex items-center gap-2 rounded-lg border px-3.5 py-2 text-xs font-medium transition-colors ${
                   isSelected
-                    ? 'border-rose-500/80 bg-rose-600/20 text-white'
-                    : 'border-zinc-800 bg-[#09090B] text-zinc-300 hover:border-zinc-700 hover:text-white'
+                    ? 'border-[#D6B46C]/70 bg-[#D6B46C]/15 text-[#E5C989]'
+                    : 'border-zinc-800 bg-[#08080A] text-zinc-300 hover:border-zinc-700 hover:text-white'
                 }`}
               >
                 <span>{board.name}</span>
@@ -617,7 +630,7 @@ export function DiscoverView({
             <div className="min-w-0">
               <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1">
                 <span className="text-sm font-medium text-white">{activeBoard.name}</span>
-                <span className="font-mono text-[11px] text-rose-300/90">
+                <span className="font-mono text-[11px] text-[#E5C989]/90">
                   {describeBoardRules(activeBoard)}
                 </span>
               </div>
@@ -633,7 +646,7 @@ export function DiscoverView({
                   setEditingBoard(activeBoard);
                   setBoardModalOpen(true);
                 }}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-zinc-700 hover:text-white"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#08080A] px-2.5 py-1.5 text-xs text-zinc-300 hover:border-[#D6B46C]/50 hover:text-white"
               >
                 <Pencil className="h-3.5 w-3.5" />
                 Edit
@@ -662,7 +675,7 @@ export function DiscoverView({
                 <button
                   type="button"
                   onClick={() => setConfirmDeleteBoardId(activeBoard.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-xs text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-800 bg-[#08080A] px-2.5 py-1.5 text-xs text-zinc-400 hover:border-rose-500/40 hover:text-rose-300"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   Delete
@@ -672,7 +685,7 @@ export function DiscoverView({
               <button
                 type="button"
                 onClick={() => onSelectBoard(null)}
-                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#09090B] px-2.5 py-1.5 text-xs text-zinc-400 hover:border-zinc-700 hover:text-white"
+                className="inline-flex items-center gap-1 rounded-lg border border-zinc-800 bg-[#08080A] px-2.5 py-1.5 text-xs text-zinc-400 hover:border-zinc-700 hover:text-white"
               >
                 <X className="h-3.5 w-3.5" />
                 Exit Board
@@ -682,12 +695,16 @@ export function DiscoverView({
         )}
       </section>
 
-      {/* Category Controls + Live Filters Toggle + Hide Already Followed */}
+      {/* Category Controls + Live Filters Toggle + Hide Followed + Grid/Feed Switcher */}
       <div className="space-y-3">
-        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
           <div className="flex flex-wrap items-center gap-2">
             {CATEGORY_TABS.map((tab) => {
-              const active = !isSearchMode && !activeBoardId && filters.providers.length === 0 && category === tab.id;
+              const active =
+                !isSearchMode &&
+                !activeBoardId &&
+                filters.providers.length === 0 &&
+                category === tab.id;
               return (
                 <button
                   key={tab.id}
@@ -707,8 +724,8 @@ export function DiscoverView({
                   }}
                   className={`whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors ${
                     active
-                      ? 'border-rose-500/70 bg-rose-600/20 text-white'
-                      : 'border-zinc-800 bg-[#121215] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
+                      ? 'border-[#D6B46C]/65 bg-[#D6B46C]/15 text-[#E5C989]'
+                      : 'border-zinc-800 bg-[#111114] text-zinc-400 hover:border-zinc-700 hover:text-zinc-200'
                   }`}
                 >
                   {tab.label}
@@ -721,14 +738,14 @@ export function DiscoverView({
               onClick={() => setFiltersOpen((v) => !v)}
               className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg border px-3.5 py-1.5 text-xs font-medium transition-colors ${
                 filtersOpen || activeFilterCount > 0
-                  ? 'border-rose-500/60 bg-rose-950/30 text-white'
-                  : 'border-zinc-800 bg-[#121215] text-zinc-300 hover:border-zinc-700 hover:text-white'
+                  ? 'border-[#D6B46C]/60 bg-[#D6B46C]/15 text-[#E5C989]'
+                  : 'border-zinc-800 bg-[#111114] text-zinc-300 hover:border-zinc-700 hover:text-white'
               }`}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5 text-rose-400" />
+              <SlidersHorizontal className="h-3.5 w-3.5 text-[#D6B46C]" />
               Filters
               {activeFilterCount > 0 && (
-                <span className="ml-0.5 font-mono text-[11px] text-rose-300">
+                <span className="ml-0.5 font-mono text-[11px] text-[#E5C989]">
                   ({activeFilterCount})
                 </span>
               )}
@@ -745,22 +762,60 @@ export function DiscoverView({
             )}
           </div>
 
-          <label className="inline-flex cursor-pointer select-none items-center gap-2.5 text-xs text-zinc-300">
-            <input
-              type="checkbox"
-              checked={hideFollowed}
-              onChange={(e) => onHideFollowedChange(e.target.checked)}
-              className="h-4 w-4 rounded border-zinc-700 bg-zinc-900 accent-rose-600"
-            />
-            <span>Hide already followed</span>
-          </label>
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex cursor-pointer select-none items-center gap-2 text-xs text-zinc-300">
+              <input
+                type="checkbox"
+                checked={hideFollowed}
+                onChange={(e) => onHideFollowedChange(e.target.checked)}
+                className="h-4 w-4 rounded border-zinc-700 bg-zinc-900 accent-[#E11D48]"
+              />
+              <span>Hide already followed</span>
+            </label>
+
+            {/* Grid vs Reddit-Style Card Feed Switcher */}
+            <div
+              className="inline-flex items-center gap-0.5 rounded-lg border border-zinc-800/80 bg-[#111114] p-1"
+              role="group"
+              aria-label="Discover layout mode"
+            >
+              <button
+                type="button"
+                onClick={() => onViewModeChange('masonry')}
+                aria-pressed={viewMode === 'masonry'}
+                title="Portrait grid"
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  viewMode === 'masonry'
+                    ? 'bg-[#D6B46C]/15 text-[#E5C989] ring-1 ring-inset ring-[#D6B46C]/35'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Grid</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onViewModeChange('feed')}
+                aria-pressed={viewMode === 'feed'}
+                title="Reddit-style card feed"
+                className={`inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-colors ${
+                  viewMode === 'feed'
+                    ? 'bg-[#D6B46C]/15 text-[#E5C989] ring-1 ring-inset ring-[#D6B46C]/35'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <Rows3 className="h-3.5 w-3.5" />
+                <span>Card Feed</span>
+              </button>
+            </div>
+          </div>
         </div>
 
         {/* Collapsible Provider & Demographic Filter Panel */}
         {filtersOpen && (
           <form
             onSubmit={applyDraftNumericFilters}
-            className="space-y-4 rounded-xl border border-zinc-800/80 bg-[#121215] p-4 sm:p-5"
+            className="space-y-4 rounded-xl border border-zinc-800/80 bg-[#111114] p-4 sm:p-5"
           >
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-zinc-800/80 pb-3">
               <div>
@@ -1047,18 +1102,29 @@ export function DiscoverView({
         </div>
       )}
 
-      {/* Portrait Discovery Grid */}
+      {/* Portrait Discovery Grid or Reddit-Style Card Feed */}
       {loading ? (
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-          {Array.from({ length: 8 }).map((_, idx) => (
-            <div
-              key={idx}
-              className="aspect-[3/4] animate-pulse rounded-xl border border-zinc-800/70 bg-[#121215]"
-            />
-          ))}
-        </div>
+        viewMode === 'feed' ? (
+          <div className="mx-auto max-w-3xl space-y-6">
+            {Array.from({ length: 4 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="h-[460px] animate-pulse rounded-2xl border border-zinc-800/70 bg-[#111114]"
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+            {Array.from({ length: 8 }).map((_, idx) => (
+              <div
+                key={idx}
+                className="aspect-[3/4] animate-pulse rounded-xl border border-zinc-800/70 bg-[#111114]"
+              />
+            ))}
+          </div>
+        )
       ) : cards.length === 0 ? (
-        <div className="rounded-xl border border-zinc-800/80 bg-[#121215] px-6 py-14 text-center">
+        <div className="rounded-2xl border border-zinc-800/80 bg-[#111114] px-6 py-14 text-center">
           <p className="font-editorial text-xl text-white">
             {isSearchMode
               ? `No provider matches for "${searchQuery}"`
@@ -1085,7 +1151,7 @@ export function DiscoverView({
                   onSelectBoard(null);
                   onClearFilters();
                 }}
-                className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-zinc-800"
+                className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-[#17171D] px-4 py-2 text-xs font-medium text-zinc-200 hover:border-[#D6B46C]/50 hover:text-white"
               >
                 Clear Board &amp; Filters
               </button>
@@ -1093,15 +1159,16 @@ export function DiscoverView({
             <button
               type="button"
               onClick={onOpenProvidersSettings}
-              className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-xs font-medium text-white hover:bg-rose-500"
+              className="inline-flex items-center gap-2 rounded-lg bg-[#E11D48] px-4 py-2 text-xs font-medium text-white hover:bg-[#F43F5E]"
             >
               <Settings className="h-3.5 w-3.5" />
               Open Provider Settings
             </button>
           </div>
         </div>
-      ) : (
-        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+      ) : viewMode === 'feed' ? (
+        /* Reddit-Style Single-Column Discovery Card Feed */
+        <div className="mx-auto max-w-3xl space-y-6">
           {cards.map((card) => {
             const key = cardKey(card);
             const busy = Boolean(followingKeys[key]);
@@ -1109,9 +1176,63 @@ export function DiscoverView({
             return (
               <article
                 key={key}
-                className="group relative flex flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#121215] transition-colors hover:border-zinc-700"
+                className="overflow-hidden rounded-2xl border border-zinc-800/85 bg-[#111114] transition-colors hover:border-[#D6B46C]/45"
               >
-                {/* 3:4 Portrait Canvas */}
+                {/* Card Header */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800/75 px-5 py-3.5">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        className={`inline-flex items-center rounded-md border px-2 py-0.5 font-mono text-[11px] font-medium ${sourceBadgeClass(card.provider)}`}
+                      >
+                        {sourceBadgeLabel(card)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => void handleOpenPreview(card)}
+                        className="font-editorial truncate text-left text-xl font-semibold text-white transition-colors hover:text-[#E5C989]"
+                      >
+                        {card.display_name}
+                      </button>
+                    </div>
+                    {metaLine && (
+                      <p className="mt-1 font-mono text-[11px] tabular-nums text-zinc-400">
+                        {metaLine}
+                      </p>
+                    )}
+                  </div>
+
+                  {card.is_followed && card.local_person_id ? (
+                    <a
+                      href={personHref(card.local_person_id)}
+                      onClick={(e) => {
+                        if (isModifiedClick(e)) return;
+                        e.preventDefault();
+                        onOpenPerson(card.local_person_id!);
+                      }}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg border border-emerald-500/35 bg-emerald-950/40 px-3.5 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-900/50"
+                    >
+                      <UserCheck className="h-3.5 w-3.5" />
+                      Following
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleFollowCard(card, false)}
+                      className="inline-flex shrink-0 items-center gap-1.5 rounded-lg bg-[#E11D48] px-3.5 py-1.5 text-xs font-medium text-white shadow-md shadow-rose-950/35 transition-colors hover:bg-[#F43F5E] disabled:opacity-50"
+                    >
+                      {busy ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <UserPlus className="h-3.5 w-3.5" />
+                      )}
+                      {card.in_library ? 'Follow & Merge' : 'Follow'}
+                    </button>
+                  )}
+                </div>
+
+                {/* Full-Width Showcase Portrait Stage */}
                 <div
                   role="button"
                   tabIndex={0}
@@ -1122,7 +1243,90 @@ export function DiscoverView({
                       void handleOpenPreview(card);
                     }
                   }}
-                  className="relative aspect-[3/4] w-full cursor-pointer overflow-hidden bg-zinc-950"
+                  className="relative flex cursor-pointer items-center justify-center bg-[#08080A]"
+                >
+                  {card.thumbnail_url ? (
+                    <img
+                      src={card.thumbnail_url}
+                      alt={card.display_name}
+                      loading="lazy"
+                      className="max-h-[72vh] w-full object-contain"
+                    />
+                  ) : (
+                    <div className="flex h-72 w-full items-center justify-center bg-gradient-to-b from-[#17171D] to-[#08080A] font-editorial text-6xl text-[#D6B46C]/45">
+                      {card.display_name.slice(0, 1).toUpperCase()}
+                    </div>
+                  )}
+                </div>
+
+                {/* Card Caption & Action Footer */}
+                <div className="space-y-3 border-t border-zinc-800/75 px-5 py-3.5">
+                  {(card.post_title || card.summary) && (
+                    <p className="text-sm leading-relaxed text-zinc-300">
+                      {card.post_title || card.summary}
+                    </p>
+                  )}
+
+                  {card.aliases.length > 0 && (
+                    <p className="text-xs text-zinc-500">
+                      Aliases:{' '}
+                      <span className="font-editorial italic text-zinc-300">
+                        {card.aliases.slice(0, 5).join(', ')}
+                      </span>
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 text-xs">
+                    <button
+                      type="button"
+                      onClick={() => void handleOpenPreview(card)}
+                      className="inline-flex items-center gap-1.5 font-medium text-zinc-300 transition-colors hover:text-[#E5C989]"
+                    >
+                      <Eye className="h-3.5 w-3.5" />
+                      Quick Preview &amp; Sources
+                    </button>
+
+                    {card.url && (
+                      <a
+                        href={card.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 text-zinc-400 transition-colors hover:text-zinc-100"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        View on {sourceBadgeLabel(card)}
+                      </a>
+                    )}
+                  </div>
+                </div>
+              </article>
+            );
+          })}
+        </div>
+      ) : (
+        /* Glossy Portrait Cover Grid */
+        <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-5">
+          {cards.map((card) => {
+            const key = cardKey(card);
+            const busy = Boolean(followingKeys[key]);
+            const metaLine = formatCardMetaLine(card);
+            return (
+              <article
+                key={key}
+                className="group relative flex flex-col overflow-hidden rounded-xl border border-zinc-800/80 bg-[#111114] transition-all duration-300 hover:border-[#D6B46C]/55 hover:shadow-xl hover:shadow-black/50"
+              >
+                {/* 3:4 Glossy Cover Portrait Canvas */}
+                <div
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => void handleOpenPreview(card)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      void handleOpenPreview(card);
+                    }
+                  }}
+                  className="relative aspect-[3/4] w-full cursor-pointer overflow-hidden bg-[#08080A]"
                 >
                   {card.thumbnail_url ? (
                     <img
@@ -1132,10 +1336,13 @@ export function DiscoverView({
                       className="h-full w-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
                     />
                   ) : (
-                    <div className="flex h-full w-full items-center justify-center bg-zinc-900 font-editorial text-4xl text-zinc-700">
+                    <div className="flex h-full w-full items-center justify-center bg-gradient-to-b from-[#17171D] to-[#08080A] font-editorial text-4xl text-[#D6B46C]/45">
                       {card.display_name.slice(0, 1).toUpperCase()}
                     </div>
                   )}
+
+                  {/* Subtle Magazine Cover Inner Hairline */}
+                  <div className="pointer-events-none absolute inset-2 rounded-lg border border-transparent transition-colors duration-300 group-hover:border-[#D6B46C]/35" />
 
                   {/* Top Row: Source Badge + Quick Preview */}
                   <div className="pointer-events-none absolute inset-x-3 top-3 flex items-center justify-between gap-2">
@@ -1152,16 +1359,17 @@ export function DiscoverView({
                         void handleOpenPreview(card);
                       }}
                       title="Quick preview"
-                      className="pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700/80 bg-zinc-950/75 text-zinc-200 backdrop-blur-md transition-colors hover:border-zinc-500 hover:text-white"
+                      className="pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-lg border border-zinc-700/80 bg-[#08080A]/80 text-zinc-200 backdrop-blur-md transition-colors hover:border-[#D6B46C]/60 hover:text-white"
                     >
                       <Eye className="h-4 w-4" />
                     </button>
                   </div>
 
-                  {/* Subtle bottom gradient scrim */}
-                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-32 bg-gradient-to-t from-[#121215] via-[#121215]/75 to-transparent" />
+                  {/* Glossy bottom vignette */}
+                  <div className="pointer-events-none absolute inset-x-0 bottom-0 h-36 bg-gradient-to-t from-[#0B0B0F] via-[#0B0B0F]/80 to-transparent" />
 
                   <div className="pointer-events-none absolute inset-x-4 bottom-3">
+                    <div className="mb-1.5 h-px w-7 bg-[#D6B46C]/70" />
                     <h3 className="font-editorial truncate text-xl font-semibold text-white">
                       {card.display_name}
                     </h3>
@@ -1177,11 +1385,11 @@ export function DiscoverView({
                 </div>
 
                 {/* Card Footer Actions */}
-                <div className="flex items-center justify-between gap-2 border-t border-zinc-800/70 px-4 py-3">
+                <div className="flex items-center justify-between gap-2 border-t border-zinc-800/75 px-4 py-3">
                   <button
                     type="button"
                     onClick={() => void handleOpenPreview(card)}
-                    className="text-xs font-medium text-zinc-400 transition-colors hover:text-zinc-100"
+                    className="text-xs font-medium text-zinc-400 transition-colors hover:text-[#E5C989]"
                   >
                     Quick Preview
                   </button>
@@ -1204,7 +1412,7 @@ export function DiscoverView({
                       type="button"
                       disabled={busy}
                       onClick={() => void handleFollowCard(card, false)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3.5 py-1.5 text-xs font-medium text-white transition-colors hover:bg-rose-500 disabled:opacity-50"
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#E11D48] px-3.5 py-1.5 text-xs font-medium text-white shadow-sm shadow-rose-950/35 transition-colors hover:bg-[#F43F5E] disabled:opacity-50"
                     >
                       {busy ? (
                         <Loader2 className="h-3.5 w-3.5 animate-spin" />

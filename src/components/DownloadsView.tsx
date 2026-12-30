@@ -177,66 +177,72 @@ export function DownloadsView({
   return (
     <section className="space-y-8">
       {/* Editorial Header */}
-      <div className="flex flex-col gap-5 border-b border-zinc-800/80 pb-6 sm:flex-row sm:items-end sm:justify-between">
-        <div>
-          <h1 className="font-editorial text-4xl font-medium tracking-tight text-white">
-            Downloads
-          </h1>
-          <p className="mt-2 text-sm text-zinc-400">
-            SQLite-backed staging queue routing URLs through gallery-dl and yt-dlp into{' '}
-            <span className="font-mono text-zinc-300">/data/_Inbox/</span>, deduplicating by SHA-256, and auto-sorting via{' '}
+      <header className="space-y-4">
+        <div className="flex flex-col gap-5 sm:flex-row sm:items-end sm:justify-between">
+          <div>
+            <p className="text-[11px] font-semibold uppercase tracking-[0.22em] text-[#D6B46C]">
+              Staging &amp; Automation
+            </p>
+            <h1 className="font-editorial mt-1 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
+              Downloads
+            </h1>
+            <p className="mt-1.5 text-sm text-zinc-400">
+              SQLite-backed staging queue routing URLs through gallery-dl and yt-dlp into{' '}
+              <span className="font-mono text-zinc-300">/data/_Inbox/</span>, deduplicating by SHA-256, and auto-sorting via{' '}
+              <a
+                href={settingsTabHref('sources_yaml')}
+                onClick={(e) => {
+                  if (isModifiedClick(e)) return;
+                  e.preventDefault();
+                  onOpenSourcesSettings();
+                }}
+                className="font-mono text-zinc-200 underline decoration-[#D6B46C]/50 underline-offset-4 hover:text-[#E5C989]"
+              >
+                sources.yaml
+              </a>
+              .
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
             <a
-              href={settingsTabHref('sources_yaml')}
+              href={settingsTabHref('cookies')}
               onClick={(e) => {
                 if (isModifiedClick(e)) return;
                 e.preventDefault();
-                onOpenSourcesSettings();
+                onOpenCookiesSettings();
               }}
-              className="font-mono text-zinc-200 underline decoration-zinc-700 underline-offset-4 hover:decoration-rose-500"
+              className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#111114] px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-[#D6B46C]/50 hover:text-white"
             >
-              sources.yaml
+              <KeyRound className="h-3.5 w-3.5 text-[#D6B46C]" />
+              <span>{cookiesConfigured ? 'cookies.txt active' : 'Configure cookies.txt'}</span>
             </a>
-            .
-          </p>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              disabled={loading}
+              className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#111114] px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-[#D6B46C]/50 hover:text-white disabled:opacity-50"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onOpenAddModal}
+              className="inline-flex items-center gap-2 rounded-lg bg-[#E11D48] px-4 py-2 text-sm font-medium text-white shadow-md shadow-rose-950/35 transition-colors hover:bg-[#F43F5E]"
+            >
+              <Plus className="h-4 w-4" />
+              <span>Add Download</span>
+            </button>
+          </div>
         </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <a
-            href={settingsTabHref('cookies')}
-            onClick={(e) => {
-              if (isModifiedClick(e)) return;
-              e.preventDefault();
-              onOpenCookiesSettings();
-            }}
-            className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#121215] px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white"
-          >
-            <KeyRound className="h-3.5 w-3.5 text-zinc-400" />
-            <span>{cookiesConfigured ? 'cookies.txt active' : 'Configure cookies.txt'}</span>
-          </a>
-
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={loading}
-            className="inline-flex items-center gap-2 rounded-lg border border-zinc-800 bg-[#121215] px-3.5 py-2 text-xs font-medium text-zinc-300 transition-colors hover:border-zinc-700 hover:text-white disabled:opacity-50"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
-            <span>Refresh</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenAddModal}
-            className="inline-flex items-center gap-2 rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-rose-500"
-          >
-            <Plus className="h-4 w-4" />
-            <span>Add Download</span>
-          </button>
-        </div>
-      </div>
+        <div className="cf-gold-rule" />
+      </header>
 
       {/* Primary Downloads Sub-Navigation */}
-      <div className="flex flex-wrap items-center gap-1 rounded-lg border border-zinc-800/80 bg-[#121215] p-1 w-fit">
+      <div className="flex w-fit flex-wrap items-center gap-1 rounded-lg border border-zinc-800/80 bg-[#111114] p-1">
         {(
           [
             { id: 'queue', label: `Queue (${counts.all})` },
@@ -252,9 +258,10 @@ export function DownloadsView({
               e.preventDefault();
               setActiveTab(tab.id);
             }}
+            aria-current={activeTab === tab.id ? 'page' : undefined}
             className={`whitespace-nowrap rounded-md px-4 py-1.5 text-xs font-medium transition-colors ${
               activeTab === tab.id
-                ? 'bg-zinc-800 text-white'
+                ? 'bg-[#D6B46C]/15 text-[#E5C989] ring-1 ring-inset ring-[#D6B46C]/35'
                 : 'text-zinc-400 hover:text-zinc-200'
             }`}
           >

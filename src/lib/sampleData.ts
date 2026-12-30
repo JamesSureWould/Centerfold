@@ -335,9 +335,9 @@ export const INITIAL_PREVIEW_MEDIA: MediaItem[] = [
     person_name: 'Claire Delacroix',
     artist_name: null,
     source_id: 2,
-    source_name: '_General',
+    source_name: 'Gallery',
     media_type: 'image',
-    relative_path: 'People/Claire Delacroix/_General/Photos/contact_sheet_014.jpg',
+    relative_path: 'People/Claire Delacroix/Gallery/Photos/contact_sheet_014.jpg',
     filename: 'contact_sheet_014.jpg',
     sha256: 'b5c2f8c29e7d34210c92817f6e5d4c3b2a109876543210fedcba987654321002',
     file_size: 1_912_400,
@@ -676,7 +676,7 @@ export function runLocalStage1Classifier(
 
   let matched: SourceRule | null = null;
   let confidence = 0;
-  let reason = 'No Stage 1 rule matched; routed to _General or _Unsorted';
+  let reason = 'No Stage 1 rule matched; routed to Gallery or _Unsorted';
   let stage = 'unclassified';
 
   if (host) {
@@ -736,7 +736,7 @@ export function runLocalStage1Classifier(
       relPath = `People/${person}/${sanitizeSegment(matched.name)}/${cleanFilename}`;
     } else {
       const leaf = kind === 'image' ? 'Photos' : 'Clips';
-      relPath = `People/${person}/_General/${leaf}/${cleanFilename}`;
+      relPath = `People/${person}/Gallery/${leaf}/${cleanFilename}`;
     }
   } else {
     relPath = `_Unsorted/${cleanFilename}`;
@@ -1264,7 +1264,7 @@ export function buildPreviewDiscoverProfile(card: DiscoverCard): DiscoverProfile
       ? `Discovered via r/${card.subreddit ?? 'portraits'} ("${card.post_title}") and resolved against ${
           (card.resolved_provider ?? card.provider).toUpperCase()
         }. Following creates /data/People/${card.display_name}/ and saves aliases, portrait, and external IDs.`
-      : `${card.display_name} — ${card.summary ?? 'Indexed subject profile'}. Following creates /data/People/${card.display_name}/, imports the portrait into _General/Photos, and stores all linked external IDs.`,
+      : `${card.display_name} — ${card.summary ?? 'Indexed subject profile'}. Following creates /data/People/${card.display_name}/, imports the portrait into Gallery/Photos, and stores all linked external IDs.`,
     birthdate: card.provider === 'tmdb' ? '1992-06-14' : '1996-03-22',
     country: card.country,
     avatar_url: card.thumbnail_url,
