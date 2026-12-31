@@ -11,7 +11,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, unquote
 
 from app.providers._http import (
     BROWSER_HTML_USER_AGENT,
@@ -72,6 +72,122 @@ def build_reddit_search_fallback(name: str) -> dict[str, Any]:
         "query": clean_name,
         "url": url,
     }
+
+
+def build_canonical_subreddit_slug(name: str) -> str | None:
+    """
+    Build the canonical PascalCase compact subreddit slug for a subject name
+    (e.g. 'Sydney Sweeney' -> 'SydneySweeney', 'Ana de Armas' -> 'AnaDeArmas').
+    """
+    tokens = [tok for tok in re.split(r"[^A-Za-z0-9]+", (name or "").strip()) if tok]
+    if not tokens:
+        return None
+    parts: list[str] = []
+    for tok in tokens:
+        if any(ch.isupper() for ch in tok[1:]):
+            parts.append(tok[0].upper() + tok[1:])
+        else:
+            parts.append(tok[:1].upper() + tok[1:].lower())
+    candidate = "".join(parts)
+    if len(candidate) < 3 or len(candidate) > 32:
+        return None
+    return sanitize_subreddit_name(candidate)
+
+
+def parse_reddit_subreddit_html_probe(
+    slug: str,
+    body: str,
+    final_url: str,
+) -> dict[str, Any] | None:
+    """
+    Verify whether an HTML response from old.reddit.com/r/<slug>/ or www.reddit.com/r/<slug>/
+    represents a real, existing public/NSFW subreddit (including /over18?dest=...%2Fr%2F<slug> redirects).
+    """
+    safe = sanitize_subreddit_name(slug)
+    if not safe or not body:
+        return None
+    unquoted_final = unquote(final_url or "").lower()
+    if "/subreddits/search" in unquoted_final or f"/r/{safe.lower()}" not in unquoted_final:
+        return None
+    lower_body = body.lower()
+    if any(
+        marker in lower_body
+        for marker in (
+            "page not found",
+            "doesn't seem to be anything here",
+            "this community has been banned",
+            "is a private community",
+            "community not found",
+            "there are no communities",
+            "you've been blocked by network security",
+        )
+    ):
+        return None
+
+    canonical_match = re.search(r'data-subreddit="([A-Za-z0-9_]{2,32})"', body)
+    if not canonical_match:
+        canonical_match = re.search(r"/r/([A-Za-z0-9_]{2,32})(?:/|[\"'\?&])", unquote(final_url or ""))
+    title_match = re.search(r"<title>([^<]+)</title>", body, re.IGNORECASE)
+    subs_match = re.search(
+        r'class="subscribers"[^>]*>.*?<span class="number">([\d,]+)</span>',
+        body,
+        re.DOTALL,
+    )
+    is_over18 = (
+        "/over18" in unquoted_final
+        or "you must be at least eighteen" in lower_body
+        or "over18" in lower_body
+    )
+    if not canonical_match and not is_over18 and f"r/{safe.lower()}" not in lower_body:
+        return None
+    resolved_name = sanitize_subreddit_name(canonical_match.group(1)) if canonical_match else safe
+    if not resolved_name or resolved_name.lower() != safe.lower():
+        resolved_name = safe
+    subscribers = int(subs_match.group(1).replace(",", "")) if subs_match else 0
+    raw_title = html.unescape(title_match.group(1)).strip() if title_match else ""
+    if not raw_title or raw_title.lower().startswith(("reddit", "over 18")):
+        raw_title = f"r/{resolved_name}"
+    return {
+        "display_name": resolved_name,
+        "title": raw_title,
+        "public_description": "",
+        "subscribers": subscribers,
+        "over18": is_over18,
+        "subreddit_type": "public",
+    }
+
+
+def parse_old_reddit_subreddit_search_html(body: str) -> list[dict[str, Any]]:
+    """Extract subreddit entries from old.reddit.com/subreddits/search HTML."""
+    if not body or "you've been blocked by network security" in body.lower():
+        return []
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    # Match subreddit result anchors like href="https://old.reddit.com/r/SydneySweeney/"
+    for match in re.finditer(
+        r'class="[^"]*search-subreddit-link[^"]*"[^>]*href="[^"]*/r/([A-Za-z0-9_]{2,32})/?\"',
+        body,
+        re.IGNORECASE,
+    ):
+        safe = sanitize_subreddit_name(match.group(1))
+        if not safe or safe.lower() in seen:
+            continue
+        seen.add(safe.lower())
+        window = body[match.start() : match.start() + 1200]
+        subs_m = re.search(r"([\d,]+)\s+subscribers", window, re.IGNORECASE)
+        subscribers = int(subs_m.group(1).replace(",", "")) if subs_m else 0
+        is_over18 = "nsfw-stamp" in window.lower() or "over18" in window.lower()
+        out.append(
+            {
+                "display_name": safe,
+                "title": f"r/{safe}",
+                "public_description": "",
+                "subscribers": subscribers,
+                "over18": is_over18,
+                "subreddit_type": "public",
+            }
+        )
+    return out
 
 
 def _compact_alnum(value: str) -> str:
@@ -292,22 +408,26 @@ class RedditVisualProvider(MetadataProvider):
             "Accept-Language": "en-US,en;q=0.9",
         }
         cookie_hdr = load_cookie_header(self._cookies_path, target_url)
+        # Always include over18=1 so NSFW subreddits are not hidden or redirected to age-gate pages
         if cookie_hdr:
+            if "over18=" not in cookie_hdr.lower():
+                cookie_hdr = f"{cookie_hdr}; over18=1"
             headers["Cookie"] = cookie_hdr
+        else:
+            headers["Cookie"] = "over18=1"
         return headers
 
     async def _get(self, url: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
         if self._http_request is not None:
             return await self._http_request("GET", url, None, params, None)
 
-        primary_headers = self._build_reddit_headers(url, browser_ua=False)
+        # Prefer browser UA on residential/Docker hosts (Reddit's edge WAF blocks generic bot UAs more aggressively)
+        primary_headers = self._build_reddit_headers(url, browser_ua=True)
         try:
             return await request_json("GET", url, headers=primary_headers, params=params)
         except Exception as primary_exc:
             if not url.startswith("https://www.reddit.com/"):
                 raise
-            # Reddit frequently blocks generic/datacenter requests to www.reddit.com/*.json (403/429).
-            # Retry cleanly via old.reddit.com with browser UA + cookies.txt if available.
             old_url = url.replace("https://www.reddit.com/", "https://old.reddit.com/", 1)
             fallback_headers = self._build_reddit_headers(old_url, browser_ua=True)
             try:
@@ -560,52 +680,21 @@ class RedditVisualProvider(MetadataProvider):
             if self._http_request is not None:
                 return None
 
-        # Live HTML fallback when Reddit blocks unauthenticated .json requests: verify r/<safe> exists on old.reddit.com
+        # Live HTML fallback when Reddit blocks unauthenticated .json requests: verify r/<safe> exists
         if self._http_request is not None:
             return None
-        try:
-            html_url = f"https://old.reddit.com/r/{safe}/"
-            headers = self._build_reddit_headers(html_url, browser_ua=True)
-            headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
-            body, final_url = await request_html(html_url, headers=headers, timeout=12.0)
-            lower_final = (final_url or "").lower()
-            if "/subreddits/search" in lower_final or f"/r/{safe.lower()}" not in lower_final:
-                return None
-            lower_body = body.lower()
-            if any(
-                marker in lower_body
-                for marker in (
-                    "page not found",
-                    "doesn't seem to be anything here",
-                    "this community has been banned",
-                    "is a private community",
-                    "community not found",
-                    "there are no communities",
-                )
-            ):
-                return None
-            # Check for canonical Reddit subreddit name or over18 interstitial for an existing subreddit
-            canonical_match = re.search(r'data-subreddit="([A-Za-z0-9_]{2,32})"', body)
-            title_match = re.search(r"<title>([^<]+)</title>", body, re.IGNORECASE)
-            subs_match = re.search(r'class="subscribers"[^>]*>.*?<span class="number">([\d,]+)</span>', body, re.DOTALL)
-            is_over18 = "over18" in lower_body or "you must be at least eighteen" in lower_body
-            if not canonical_match and not is_over18 and f"r/{safe.lower()}" not in lower_body:
-                return None
-            resolved_name = sanitize_subreddit_name(canonical_match.group(1)) if canonical_match else safe
-            if not resolved_name:
-                return None
-            subscribers = int(subs_match.group(1).replace(",", "")) if subs_match else 0
-            title = html.unescape(title_match.group(1)).strip() if title_match else f"r/{resolved_name}"
-            return {
-                "display_name": resolved_name,
-                "title": title,
-                "public_description": "",
-                "subscribers": subscribers,
-                "over18": is_over18,
-                "subreddit_type": "public",
-            }
-        except Exception:
-            return None
+        for base in ("https://old.reddit.com", "https://www.reddit.com"):
+            try:
+                html_url = f"{base}/r/{safe}/"
+                headers = self._build_reddit_headers(html_url, browser_ua=True)
+                headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+                body, final_url = await request_html(html_url, headers=headers, timeout=10.0)
+                parsed = parse_reddit_subreddit_html_probe(safe, body, final_url)
+                if parsed is not None:
+                    return parsed
+            except Exception:
+                continue
+        return None
 
     async def _autocomplete_subreddits_raw(self, query: str, limit: int = 10) -> list[dict[str, Any]]:
         clean_q = (query or "").strip()
@@ -640,7 +729,8 @@ class RedditVisualProvider(MetadataProvider):
             "https://www.reddit.com/subreddits/search.json",
             params={
                 "q": clean_q,
-                "include_over_18": "on",
+                "include_over_18": "1",
+                "type": "sr",
                 "limit": max(5, min(limit, 25)),
                 "sort": "relevance",
                 "raw_json": 1,
@@ -652,6 +742,26 @@ class RedditVisualProvider(MetadataProvider):
             if isinstance(child, dict) and isinstance(child.get("data"), dict):
                 out.append(child["data"])
         return out
+
+    async def _search_subreddits_html_fallback(self, query: str) -> list[dict[str, Any]]:
+        if self._http_request is not None:
+            return []
+        clean_q = (query or "").strip()
+        if not clean_q:
+            return []
+        url = "https://old.reddit.com/subreddits/search"
+        headers = self._build_reddit_headers(url, browser_ua=True)
+        headers["Accept"] = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        try:
+            body, _ = await request_html(
+                url,
+                headers=headers,
+                params={"q": clean_q, "include_over_18": "on"},
+                timeout=10.0,
+            )
+            return parse_old_reddit_subreddit_search_html(body)
+        except Exception:
+            return []
 
     async def find_subreddits_for_person(
         self,
@@ -685,20 +795,23 @@ class RedditVisualProvider(MetadataProvider):
         warnings: list[str] = []
         raw_subs: dict[str, dict[str, Any]] = {}
 
-        # Build direct exact-slug probes (compact + underscored for multi-word names)
+        # Build direct exact-slug probes (canonical PascalCase compact + underscored for multi-word names)
         probe_slugs: list[str] = []
+        canonical_slug = build_canonical_subreddit_slug(clean_name)
         compact = _compact_alnum(clean_name)
-        if compact and sanitize_subreddit_name(compact):
+        if canonical_slug:
+            probe_slugs.append(canonical_slug)
+        elif compact and sanitize_subreddit_name(compact):
             probe_slugs.append(compact)
         tokens = _tokenize_name(clean_name)
         if len(tokens) >= 2:
             underscored = "_".join(tokens)
-            if underscored != compact and sanitize_subreddit_name(underscored):
+            if underscored.lower() != compact and sanitize_subreddit_name(underscored):
                 probe_slugs.append(underscored)
         if clean_aliases:
-            alias_compact = _compact_alnum(clean_aliases[0])
-            if alias_compact and alias_compact not in probe_slugs and sanitize_subreddit_name(alias_compact):
-                probe_slugs.append(alias_compact)
+            alias_slug = build_canonical_subreddit_slug(clean_aliases[0]) or _compact_alnum(clean_aliases[0])
+            if alias_slug and alias_slug.lower() not in {p.lower() for p in probe_slugs} and sanitize_subreddit_name(alias_slug):
+                probe_slugs.append(alias_slug)
 
         # Query Reddit autocomplete, subreddit search, and exact-slug probes with bounded concurrency
         # to avoid tripping Reddit's burst rate limits.
@@ -744,8 +857,13 @@ class RedditVisualProvider(MetadataProvider):
                 if existing is None or int(res.get("subscribers") or 0) >= int(existing.get("subscribers") or 0):
                     raw_subs[safe.lower()] = res
 
+        # If JSON search endpoints failed (e.g. Reddit 403/429), try old.reddit.com HTML search before falling back
         if search_failed and not raw_subs:
-            warnings.append("Reddit subreddit search was temporarily unavailable; search fallback is ready.")
+            html_subs = await self._search_subreddits_html_fallback(clean_name)
+            for sub_data in html_subs:
+                safe = sanitize_subreddit_name(str(sub_data.get("display_name") or ""))
+                if safe:
+                    raw_subs.setdefault(safe.lower(), sub_data)
 
         scored: list[dict[str, Any]] = []
         for sub_data in raw_subs.values():
@@ -794,6 +912,31 @@ class RedditVisualProvider(MetadataProvider):
         top_matches = scored[: max(1, min(max_subreddits, 5))]
         if top_matches and not any(m["recommended"] for m in top_matches):
             top_matches[0]["recommended"] = True
+
+        # When Reddit blocks unauthenticated API requests (403/429) and no live subreddits could be queried,
+        # stage the canonical r/<PascalCaseName> subreddit (e.g. r/SydneySweeney) rather than falling back to
+        # a generic Reddit search URL.
+        if search_failed and not top_matches and canonical_slug:
+            warnings.append(
+                f"Reddit blocked live subreddit search; suggested r/{canonical_slug} by name "
+                "(add /config/cookies.txt to discover additional subreddits)."
+            )
+            top_matches = [
+                {
+                    "name": canonical_slug,
+                    "prefixed_name": f"r/{canonical_slug}",
+                    "url": f"https://www.reddit.com/r/{canonical_slug}/",
+                    "title": clean_name,
+                    "description": "Canonical subreddit inferred from name while Reddit live search was blocked.",
+                    "subscribers": 0,
+                    "over18": False,
+                    "match_reason": "Suggested by name (add cookies.txt for live lookup)",
+                    "score": 70.0,
+                    "recommended": True,
+                }
+            ]
+        elif search_failed and not top_matches:
+            warnings.append("Reddit subreddit search was temporarily unavailable; search fallback is ready.")
 
         fallback = build_reddit_search_fallback(clean_name)
         fallback["recommended"] = len(top_matches) == 0

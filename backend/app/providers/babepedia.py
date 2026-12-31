@@ -616,6 +616,7 @@ def parse_profile_html(
 
     # Full gallery image URLs (primary portrait, alternate profile portraits, and user-uploaded galleries)
     _, full_gallery_urls = extract_profile_gallery_urls(html, final_url=final_url, _soup=soup)
+    gallery_page_urls = extract_profile_gallery_page_urls(html, expected_slug=slug, _soup=soup)
     gallery_previews = full_gallery_urls[:12]
 
     # Rating & rank metadata (optional)
@@ -628,6 +629,7 @@ def parse_profile_html(
         "outlinks": outlinks,
         "gallery_portraits": gallery_previews[:6],
         "gallery_count": len(full_gallery_urls),
+        "gallery_pages": gallery_page_urls,
     }
     if rating_el is not None:
         raw_metadata["rating"] = rating_el.get_text(" ", strip=True)
@@ -697,13 +699,146 @@ def _is_valid_babepedia_gallery_image(url: str) -> bool:
     path_lower = unquote(parsed.path).lower()
     if not any(path_lower.endswith(ext) for ext in _BABEPEDIA_IMAGE_EXTS):
         return False
-    # Exclude UI icons, banners, and low-res _thumb variants
-    if any(seg in path_lower for seg in ("/images/", "/icons/", "/flags/", "/logos/")):
+    # Exclude UI icons, touch icons, banners, and thumbnail directories (/galleries-thumbs/, _thumb)
+    if any(
+        seg in path_lower
+        for seg in (
+            "/images/",
+            "/icons/",
+            "/flags/",
+            "/logos/",
+            "/galleries-thumbs/",
+            "apple-touch-icon",
+            "touch-icon-",
+            "favicon",
+        )
+    ):
         return False
     stem = path_lower.rsplit("/", 1)[-1].rsplit(".", 1)[0]
     if "_thumb" in stem:
         return False
     return True
+
+
+def extract_profile_gallery_page_urls(
+    html: str,
+    *,
+    expected_slug: str | None = None,
+    _soup: Any = None,
+) -> list[str]:
+    """
+    Extract sub-gallery page URLs (e.g. 'https://www.babepedia.com/gallery/Sydney_Sweeney/387656')
+    from the model's 'Galleries' section on a Babepedia /babe/<Slug> profile page.
+    Strictly ignores sidebar/nav/related-model blocks and non-matching model slugs.
+    """
+    soup = _soup if _soup is not None else _make_soup(html)
+    container = soup.select_one("main#content") or soup
+    norm_expected = unquote(expected_slug).strip().lower() if expected_slug else None
+
+    gallery_pages: list[str] = []
+    seen: set[str] = set()
+
+    for anchor in container.select('a[href^="/gallery/"], a[href*="babepedia.com/gallery/"]'):
+        if _is_excluded_thumbshot(anchor, exclude_more_like=True):
+            continue
+        normalized = _normalize_url(str(anchor.get("href") or ""))
+        if not normalized:
+            continue
+        parsed = urlparse(normalized)
+        host = (parsed.hostname or "").lower()
+        if host != "babepedia.com" and not host.endswith(".babepedia.com"):
+            continue
+        parts = [p for p in parsed.path.split("/") if p]
+        if len(parts) < 3 or parts[0].lower() != "gallery":
+            continue
+        slug_part = unquote(parts[1]).strip().lower()
+        if norm_expected and slug_part != norm_expected:
+            continue
+        key = normalized.rstrip("/").lower()
+        if key not in seen:
+            seen.add(key)
+            gallery_pages.append(normalized)
+
+    return gallery_pages
+
+
+def extract_gallery_page_images(
+    html: str,
+    *,
+    final_url: str | None = None,
+) -> tuple[str | None, str | None, list[str], list[str]]:
+    """
+    Parse a Babepedia sub-gallery page (/gallery/<Slug>/<id>) and return:
+      (person_name, gallery_title, full_res_image_urls, pagination_page_urls)
+    """
+    soup = _make_soup(html)
+    gallery_box = soup.select_one("#gallery") or soup.select_one("main#content") or soup
+
+    title_el = gallery_box.select_one("h1")
+    gallery_title = (
+        re.sub(r"\s+", " ", title_el.get_text(" ", strip=True)).strip()
+        if title_el is not None
+        else None
+    ) or None
+
+    person_name: str | None = None
+    featuring_link = gallery_box.select_one('h2.featuring a[href^="/babe/"]')
+    if featuring_link is not None:
+        person_name = re.sub(r"\s+", " ", featuring_link.get_text(" ", strip=True)).strip() or None
+    if not person_name and final_url:
+        parts = [p for p in urlparse(final_url).path.split("/") if p]
+        if len(parts) >= 2 and parts[0].lower() == "gallery":
+            person_name = unquote(parts[1]).replace("_", " ").strip() or None
+
+    image_urls: list[str] = []
+    seen_imgs: set[str] = set()
+    for selector in (
+        "#gallery a.img[href]",
+        '#gallery a[rel="gallery"][href]',
+        'main#content a[href^="/galleries/"]',
+        'a[href^="/galleries/"]',
+    ):
+        for anchor in soup.select(selector):
+            if _is_excluded_thumbshot(anchor, exclude_more_like=True):
+                continue
+            classes = {str(c).lower() for c in (anchor.get("class") or [])}
+            if "noimg" in classes or "noimgnew" in classes:
+                continue
+            normalized = _normalize_url(str(anchor.get("href") or ""))
+            if not normalized or not _is_valid_babepedia_gallery_image(normalized):
+                continue
+            key = normalized.lower()
+            if key not in seen_imgs:
+                seen_imgs.add(key)
+                image_urls.append(normalized)
+
+    # Extract any multi-page pagination links belonging to this exact gallery (/gallery/<Slug>/<id>/...)
+    next_pages: list[str] = []
+    seen_pages: set[str] = set()
+    base_prefix: str | None = None
+    if final_url:
+        f_parts = [p for p in urlparse(final_url).path.split("/") if p]
+        if len(f_parts) >= 3 and f_parts[0].lower() == "gallery":
+            base_prefix = f"/gallery/{unquote(f_parts[1]).lower()}/{f_parts[2].lower()}"
+        seen_pages.add(final_url.rstrip("/").lower())
+
+    for nav_a in gallery_box.select('.gallerynavigation a[href^="/gallery/"]'):
+        normalized = _normalize_url(str(nav_a.get("href") or ""))
+        if not normalized:
+            continue
+        parsed = urlparse(normalized)
+        host = (parsed.hostname or "").lower()
+        if host != "babepedia.com" and not host.endswith(".babepedia.com"):
+            continue
+        p_lower = unquote(parsed.path).rstrip("/").lower()
+        if base_prefix and not p_lower.startswith(base_prefix):
+            continue
+        key = normalized.rstrip("/").lower()
+        if key not in seen_pages:
+            seen_pages.add(key)
+            next_pages.append(normalized)
+
+    return person_name, gallery_title, image_urls, next_pages
 
 
 def extract_profile_gallery_urls(

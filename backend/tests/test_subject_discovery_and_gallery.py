@@ -806,6 +806,238 @@ class SubjectDiscoveryAndGalleryTests(unittest.TestCase):
         self.assertIn("https://www.reddit.com/r/SofiaGomez/", staged_urls)
         self.assertIn("https://www.reddit.com/r/SofiaGomezPics/", staged_urls)
 
+    def test_babepedia_downloader_crawls_linked_sub_galleries_and_direct_gallery_urls(self) -> None:
+        from app.services.download_profiles import DownloadSourceProfile
+        from app.services.downloader import (
+            DownloadRunner,
+            is_babepedia_gallery_url,
+            is_babepedia_profile_url,
+        )
+
+        sydney_profile_html = """<!doctype html>
+        <html>
+        <head><link rel="canonical" href="https://www.babepedia.com/babe/Sydney_Sweeney" /></head>
+        <body>
+          <main id="content">
+            <h1 id="babename">Sydney Sweeney</h1>
+            <div id="profimg">
+              <a class="img" href="/pics/Sydney%20Sweeney.jpg"><img class="thumbnail" src="/pics/Sydney%20Sweeney_thumb3.jpg" /></a>
+            </div>
+            <div class="separate">
+              <h2>Sydney Sweeney Galleries</h2>
+              <div id="thumbs" class="thumbsblock">
+                <div class="thumbshot thumb-top">
+                  <a href="/gallery/Sydney_Sweeney/387656">
+                    <img data-src="/galleries-thumbs/SYRN-SydneySweeneyTheater/001.jpg" class="thumbimg lazy" />
+                    <span class="thumbtext">Sydney Sweeney poses playfully in lingerie in an empty theater</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+            <div class="separate">
+              <h2>Sydney Sweeney Photos</h2>
+              <div class="gallery useruploads2">
+                <div class="thumbnail"><a href="/user-uploads/Sydney Sweeney.jpg" class="img" rel="gallery"></a></div>
+                <div class="thumbnail"><a href="/user-uploads/Sydney Sweeney2.jpg" class="img" rel="gallery"></a></div>
+              </div>
+            </div>
+            <div id="morelikethumbs">
+              <a href="/gallery/Other_Model/999999">Other Model Gallery</a>
+            </div>
+          </main>
+        </body>
+        </html>
+        """
+
+        sydney_gallery_html = """<!doctype html>
+        <html>
+        <head>
+          <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+        </head>
+        <body>
+          <main id="content">
+            <div class="separate">
+              <div id="gallery">
+                <div class="gallerynavigation"></div>
+                <h1>Sydney Sweeney poses playfully in lingerie in an empty theater</h1>
+                <h2 class="featuring">featuring <a href="/babe/Sydney_Sweeney">Sydney Sweeney</a></h2>
+                <a href="/galleries/SYRN-SydneySweeneyTheater/001.jpg" class="img" rel="gallery">
+                  <img src="/galleries-thumbs/SYRN-SydneySweeneyTheater/001.jpg" />
+                </a>
+                <a href="/galleries/SYRN-SydneySweeneyTheater/002.jpg" class="img" rel="gallery">
+                  <img src="/galleries-thumbs/SYRN-SydneySweeneyTheater/002.jpg" />
+                </a>
+                <a href="/galleries/SYRN-SydneySweeneyTheater/003.jpg" class="img" rel="gallery">
+                  <img src="/galleries-thumbs/SYRN-SydneySweeneyTheater/003.jpg" />
+                </a>
+              </div>
+            </div>
+          </main>
+        </body>
+        </html>
+        """
+
+        self.assertTrue(is_babepedia_profile_url("https://www.babepedia.com/babe/Sydney_Sweeney"))
+        self.assertTrue(is_babepedia_profile_url("https://www.babepedia.com/gallery/Sydney_Sweeney/387656"))
+        self.assertTrue(is_babepedia_gallery_url("https://www.babepedia.com/gallery/Sydney_Sweeney/387656"))
+        self.assertFalse(is_babepedia_gallery_url("https://www.babepedia.com/babe/Sydney_Sweeney"))
+
+        html_calls: list[str] = []
+        img_calls: list[str] = []
+
+        def fake_html(url: str, headers: dict[str, str]) -> tuple[str, str]:
+            html_calls.append(url)
+            if "/gallery/Sydney_Sweeney/387656" in url:
+                return sydney_gallery_html, "https://www.babepedia.com/gallery/Sydney_Sweeney/387656"
+            return sydney_profile_html, "https://www.babepedia.com/babe/Sydney_Sweeney"
+
+        def fake_img(url: str, headers: dict[str, str]) -> tuple[bytes, str]:
+            img_calls.append(url)
+            return (b"\xff\xd8\xff\xe0" + url.encode("utf-8") + b"0" * 120), "image/jpeg"
+
+        runner = DownloadRunner(
+            storage=self.storage,
+            cookies_path=self.config_dir / "cookies.txt",
+            archives_dir=self.storage.cache_dir / "archives",
+            html_fetcher=fake_html,
+            image_fetcher=fake_img,
+        )
+        profile = DownloadSourceProfile(
+            slug="babepedia",
+            display_name="Babepedia",
+            domains=["babepedia.com"],
+            max_items=None,
+            sleep_request_sec=0.0,
+            use_archive=False,
+        )
+
+        # 1. Profile URL must download portrait + 2 user uploads + 3 sub-gallery photos = 6 total (ignoring Other_Model)
+        job_profile = self.jobs_repo.create_job(
+            "download",
+            payload={"url": "https://www.babepedia.com/babe/Sydney_Sweeney"},
+        )
+        outcome = runner.run(
+            job_id=job_profile["id"],
+            url="https://www.babepedia.com/babe/Sydney_Sweeney",
+            tool="gallery-dl",
+            profile=profile,
+        )
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertEqual(outcome.downloaded_items, 6)
+        self.assertIn("https://www.babepedia.com/gallery/Sydney_Sweeney/387656", html_calls)
+        self.assertFalse(any("Other_Model" in u for u in html_calls))
+        self.assertTrue(any("/galleries/SYRN-SydneySweeneyTheater/001.jpg" in u for u in img_calls))
+        self.assertFalse(any("galleries-thumbs" in u or "apple-touch-icon" in u for u in img_calls))
+        staged_names = sorted(p.name for p in outcome.staging_dir.glob("*.jpg"))
+        self.assertIn("Gallery_387656_001.jpg", staged_names)
+        self.assertIn("Gallery_387656_003.jpg", staged_names)
+
+        # 2. Direct /gallery/<Slug>/<id> URL also works cleanly on its own
+        img_calls.clear()
+        job_gal = self.jobs_repo.create_job(
+            "download",
+            payload={"url": "https://www.babepedia.com/gallery/Sydney_Sweeney/387656"},
+        )
+        outcome_gal = runner.run(
+            job_id=job_gal["id"],
+            url="https://www.babepedia.com/gallery/Sydney_Sweeney/387656",
+            tool="gallery-dl",
+            profile=profile,
+        )
+        self.assertEqual(outcome_gal.exit_code, 0)
+        self.assertEqual(outcome_gal.downloaded_items, 3)
+
+    def test_reddit_over18_probe_and_canonical_subreddit_fallback_when_blocked(self) -> None:
+        from app.providers.reddit import (
+            build_canonical_subreddit_slug,
+            parse_old_reddit_subreddit_search_html,
+            parse_reddit_subreddit_html_probe,
+        )
+
+        # 1. Verify /over18?dest=...%2Fr%2FSydneySweeney%2F redirect is recognized as an existing NSFW subreddit
+        self.assertEqual(build_canonical_subreddit_slug("Sydney Sweeney"), "SydneySweeney")
+        probed = parse_reddit_subreddit_html_probe(
+            "SydneySweeney",
+            "<html><head><title>over 18?</title></head><body>You must be at least eighteen to view this content.</body></html>",
+            "https://old.reddit.com/over18?dest=https%3A%2F%2Fold.reddit.com%2Fr%2FSydneySweeney%2F",
+        )
+        self.assertIsNotNone(probed)
+        assert probed is not None
+        self.assertEqual(probed["display_name"], "SydneySweeney")
+        self.assertTrue(probed["over18"])
+
+        # 2. Verify old.reddit.com HTML search parser extracts matching subreddits
+        parsed_html_subs = parse_old_reddit_subreddit_search_html(
+            '<div class="search-result-subreddit">'
+            '<a class="search-subreddit-link may-blank" href="https://old.reddit.com/r/SydneySweeney/">r/SydneySweeney</a>'
+            '<span class="search-subscribers">412,500 subscribers</span>'
+            '</div>'
+        )
+        self.assertEqual(len(parsed_html_subs), 1)
+        self.assertEqual(parsed_html_subs[0]["display_name"], "SydneySweeney")
+        self.assertEqual(parsed_html_subs[0]["subscribers"], 412500)
+
+        # 3. Verify that when Reddit blocks ALL unauthenticated API requests (403 Blocked),
+        # Centerfold suggests & stages https://www.reddit.com/r/SydneySweeney/ instead of /search/?q=...
+        async def blocked_reddit_http(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            raise RuntimeError("HTTP 403 Blocked")
+
+        sydney_html = """<!doctype html>
+        <html>
+        <head><link rel="canonical" href="https://www.babepedia.com/babe/Sydney_Sweeney" /></head>
+        <body>
+          <h1 id="babename">Sydney Sweeney</h1>
+          <div id="profimg"><a class="img" href="/pics/Sydney%20Sweeney.jpg"></a></div>
+        </body>
+        </html>
+        """
+
+        async def fake_babe(url: str, headers: Any, params: Any) -> tuple[str, str]:
+            return sydney_html, "https://www.babepedia.com/babe/Sydney_Sweeney"
+
+        async def fake_portrait(url: str) -> tuple[bytes, str]:
+            return b"\xff\xd8\xff\xe0fake-jpeg-bytes", "image/jpeg"
+
+        registry = ProviderRegistry()
+        registry.register(
+            BabepediaProvider(
+                self.provider_config,
+                cache_dir=self.storage.providers_cache_dir,
+                request_fn=fake_babe,
+            )
+        )
+        registry.register(
+            RedditVisualProvider(
+                self.provider_config,
+                registry=registry,
+                http_request=blocked_reddit_http,
+            )
+        )
+
+        fake_worker = _FakeWorker(self.jobs_repo)
+        service = DiscoveryService(
+            registry=registry,
+            storage=self.storage,
+            people_repo=self.people_repo,
+            media_repo=self.media_repo,
+            processor=MediaProcessor(self.storage),
+            worker=fake_worker,  # type: ignore[arg-type]
+            schedules_repo=self.schedules_repo,
+            download_profiles=self.download_profiles,
+            portrait_fetcher=fake_portrait,
+        )
+
+        follow_res = asyncio.run(
+            service.follow_subject(
+                provider="babepedia",
+                external_id="Sydney_Sweeney",
+                queue_initial_downloads=False,
+            )
+        )
+        staged_urls = {u for s in follow_res["auto_created_schedules"] for u in s["urls"]}
+        self.assertIn("https://www.reddit.com/r/SydneySweeney/", staged_urls)
+        self.assertFalse(any("/search/?q=" in u for u in staged_urls))
+
 
 if __name__ == "__main__":
     unittest.main()

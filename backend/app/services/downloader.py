@@ -22,7 +22,11 @@ except ImportError:  # pragma: no cover - httpx is always installed in Docker ru
     httpx = None  # type: ignore[assignment]
 
 from app.providers._http import BROWSER_HTML_USER_AGENT, load_cookie_header
-from app.providers.babepedia import extract_profile_gallery_urls
+from app.providers.babepedia import (
+    extract_gallery_page_images,
+    extract_profile_gallery_page_urls,
+    extract_profile_gallery_urls,
+)
 from app.storage import StorageManager, safe_resolve, sanitize_filename
 
 logger = logging.getLogger("centerfold.downloader")
@@ -196,8 +200,8 @@ def detect_tool(url: str, preferred: ToolChoice = "auto") -> ResolvedTool:
     return "gallery-dl"
 
 
-def is_babepedia_profile_url(url: str) -> bool:
-    """Return True when url targets a Babepedia model profile page (/babe/<Slug>)."""
+def is_babepedia_gallery_url(url: str) -> bool:
+    """Return True when url targets a Babepedia sub-gallery page (/gallery/<Slug>/<id>)."""
     try:
         clean_url, host = validate_download_url(url)
     except InvalidDownloadUrlError:
@@ -207,7 +211,25 @@ def is_babepedia_profile_url(url: str) -> bool:
         return False
     parsed = urlparse(clean_url)
     path_parts = [p for p in parsed.path.split("/") if p]
-    return len(path_parts) >= 2 and path_parts[0].lower() == "babe"
+    return len(path_parts) >= 3 and path_parts[0].lower() == "gallery"
+
+
+def is_babepedia_profile_url(url: str) -> bool:
+    """Return True when url targets a Babepedia profile (/babe/<Slug>) or gallery (/gallery/<Slug>/<id>) page."""
+    try:
+        clean_url, host = validate_download_url(url)
+    except InvalidDownloadUrlError:
+        return False
+    clean_host = host.lower().removeprefix("www.")
+    if clean_host != "babepedia.com":
+        return False
+    parsed = urlparse(clean_url)
+    path_parts = [p for p in parsed.path.split("/") if p]
+    if len(path_parts) >= 2 and path_parts[0].lower() == "babe":
+        return True
+    if len(path_parts) >= 3 and path_parts[0].lower() == "gallery":
+        return True
+    return False
 
 
 _BABEPEDIA_CONTENT_TYPE_EXT = {
@@ -486,10 +508,24 @@ class DownloadRunner:
 
         limit_note = f", max_items={effective_max_items}" if effective_max_items is not None else ", max_items=unlimited"
         _emit(
-            f"[babepedia] Fetching profile gallery {clean_url} into /data/_Inbox/{staging_dir.name}/ "
+            f"[babepedia] Fetching {clean_url} into /data/_Inbox/{staging_dir.name}/ "
             f"(cookies={'enabled' if used_cookies else 'none'}{limit_note}).",
             "INFO",
         )
+
+        archive_file: Path | None = None
+        archived_urls: set[str] = set()
+        if use_archive:
+            archive_file = self._resolve_archive_file(f"{profile_slug}_babepedia", "yt-dlp")
+            if archive_file.is_file():
+                try:
+                    archived_urls = {
+                        ln.strip().lower()
+                        for ln in archive_file.read_text(encoding="utf-8", errors="replace").splitlines()
+                        if ln.strip()
+                    }
+                except OSError:
+                    archived_urls = set()
 
         try:
             html, final_url = self._fetch_babepedia_html_sync(clean_url, html_headers)
@@ -497,16 +533,136 @@ class DownloadRunner:
             raise
         except Exception as exc:
             raise DownloadExecutionError(
-                f"Failed to fetch Babepedia profile page: {exc}",
+                f"Failed to fetch Babepedia page: {exc}",
                 retryable=True,
             ) from exc
 
         if cancel_event is not None and cancel_event.is_set():
-            _emit("[babepedia] Cancelled after fetching profile page.", "WARNING")
+            _emit("[babepedia] Cancelled after fetching initial page.", "WARNING")
             raise DownloadCancelledError()
 
-        display_name, image_urls = extract_profile_gallery_urls(html, final_url=final_url)
-        if not image_urls:
+        # Queue entries: (img_url, referer_url, item_title, filename_prefix)
+        queued_items: list[tuple[str, str, str | None, str | None]] = []
+        seen_img_urls: set[str] = set()
+        unarchived_ready = 0
+
+        def _enqueue_image(
+            img_url: str,
+            referer: str,
+            title_hint: str | None = None,
+            prefix: str | None = None,
+        ) -> None:
+            nonlocal unarchived_ready
+            key = img_url.strip().lower()
+            if key in seen_img_urls:
+                return
+            seen_img_urls.add(key)
+            queued_items.append((img_url, referer, title_hint, prefix))
+            if not (use_archive and key in archived_urls):
+                unarchived_ready += 1
+
+        def _gallery_id_from_url(gallery_url: str) -> str | None:
+            parts = [p for p in urlparse(gallery_url).path.split("/") if p]
+            if len(parts) >= 3 and parts[0].lower() == "gallery":
+                return re.sub(r"[^A-Za-z0-9_-]+", "", parts[2]) or None
+            return None
+
+        def _crawl_gallery_pages(start_url: str, start_html: str | None, referer: str) -> tuple[str | None, int]:
+            """Extract images from a /gallery/<Slug>/<id> page and any pagination sub-pages."""
+            pages_to_visit: list[tuple[str, str | None]] = [(start_url, start_html)]
+            visited_pages: set[str] = set()
+            resolved_person: str | None = None
+            added_from_gallery = 0
+            gal_id = _gallery_id_from_url(start_url)
+            prefix = f"Gallery_{gal_id}" if gal_id else "Gallery"
+
+            while pages_to_visit and len(visited_pages) < 10:
+                if cancel_event is not None and cancel_event.is_set():
+                    _emit("[babepedia] Cancelled while crawling sub-gallery.", "WARNING")
+                    raise DownloadCancelledError()
+                page_url, preloaded_html = pages_to_visit.pop(0)
+                page_key = page_url.rstrip("/").lower()
+                if page_key in visited_pages:
+                    continue
+                visited_pages.add(page_key)
+
+                if preloaded_html is not None:
+                    p_html, p_final = preloaded_html, page_url
+                else:
+                    sub_headers = {**html_headers, "Referer": referer}
+                    try:
+                        p_html, p_final = self._fetch_babepedia_html_sync(page_url, sub_headers)
+                    except Exception as exc:
+                        _emit(f"[babepedia] Skipped gallery page {page_url}: {exc}", "WARNING")
+                        continue
+
+                g_person, g_title, g_imgs, g_next_pages = extract_gallery_page_images(
+                    p_html,
+                    final_url=p_final,
+                )
+                if g_person and not resolved_person:
+                    resolved_person = g_person
+
+                before_len = len(queued_items)
+                for img_u in g_imgs:
+                    _enqueue_image(img_u, p_final or page_url, g_title, prefix)
+                added_from_gallery += len(queued_items) - before_len
+
+                for np in g_next_pages:
+                    if np.rstrip("/").lower() not in visited_pages:
+                        pages_to_visit.append((np, None))
+
+                if effective_max_items is not None and unarchived_ready >= effective_max_items:
+                    break
+
+            return resolved_person, added_from_gallery
+
+        display_name: str | None = None
+        if is_babepedia_gallery_url(final_url or clean_url):
+            g_person, added = _crawl_gallery_pages(final_url or clean_url, html, "https://www.babepedia.com/")
+            display_name = g_person
+            _emit(
+                f"[babepedia] Found {added} gallery image(s) on {final_url or clean_url}.",
+                "INFO",
+            )
+        else:
+            display_name, profile_imgs = extract_profile_gallery_urls(html, final_url=final_url)
+            for img_u in profile_imgs:
+                _enqueue_image(img_u, final_url or clean_url, None, None)
+
+            # Determine canonical slug to safely filter linked /gallery/<Slug>/<id> pages
+            path_parts = [p for p in urlparse(final_url or clean_url).path.split("/") if p]
+            expected_slug = path_parts[1] if (len(path_parts) >= 2 and path_parts[0].lower() == "babe") else None
+            sub_gallery_urls = extract_profile_gallery_page_urls(html, expected_slug=expected_slug)
+
+            if sub_gallery_urls:
+                _emit(
+                    f"[babepedia] Found {len(profile_imgs)} profile/user-uploaded photo(s) and "
+                    f"{len(sub_gallery_urls)} linked gallery page(s) for {display_name or clean_url}.",
+                    "INFO",
+                )
+                for g_idx, gal_url in enumerate(sub_gallery_urls[:25], start=1):
+                    if effective_max_items is not None and unarchived_ready >= effective_max_items:
+                        break
+                    if cancel_event is not None and cancel_event.is_set():
+                        _emit("[babepedia] Cancelled while crawling galleries.", "WARNING")
+                        raise DownloadCancelledError()
+                    _emit(
+                        f"[babepedia] Crawling gallery {g_idx}/{min(len(sub_gallery_urls), 25)}: {gal_url}",
+                        "INFO",
+                    )
+                    g_person, added_cnt = _crawl_gallery_pages(gal_url, None, final_url or clean_url)
+                    if g_person and not display_name:
+                        display_name = g_person
+                    _emit(f"[babepedia] Extracted {added_cnt} image(s) from {gal_url}.", "INFO")
+                    if sleep_sec > 0 and g_idx < min(len(sub_gallery_urls), 25):
+                        if cancel_event is not None:
+                            if cancel_event.wait(timeout=min(sleep_sec, 1.0)):
+                                raise DownloadCancelledError()
+                        else:
+                            time.sleep(min(sleep_sec, 1.0))
+
+        if not queued_items:
             if display_name:
                 _emit(f"[babepedia] Profile '{display_name}' had no downloadable gallery images.", "WARNING")
                 return DownloadRunOutcome(
@@ -527,41 +683,18 @@ class DownloadRunner:
             )
 
         _emit(
-            f"[babepedia] Found {len(image_urls)} gallery image(s) for {display_name or clean_url}.",
+            f"[babepedia] Queued {len(queued_items)} total image(s) for {display_name or clean_url}.",
             "INFO",
         )
-
-        archive_file: Path | None = None
-        archived_urls: set[str] = set()
-        if use_archive:
-            archive_file = self._resolve_archive_file(f"{profile_slug}_babepedia", "yt-dlp")
-            if archive_file.is_file():
-                try:
-                    archived_urls = {
-                        ln.strip().lower()
-                        for ln in archive_file.read_text(encoding="utf-8", errors="replace").splitlines()
-                        if ln.strip()
-                    }
-                except OSError:
-                    archived_urls = set()
-
-        img_headers: dict[str, str] = {
-            "User-Agent": BROWSER_HTML_USER_AGENT,
-            "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Referer": final_url or clean_url,
-        }
-        if cookie_hdr:
-            img_headers["Cookie"] = cookie_hdr
 
         downloaded = 0
         skipped_archived = 0
         reached_limit = False
         fetch_errors: list[str] = []
         used_filenames: set[str] = set()
-        target_cap = effective_max_items if effective_max_items is not None else len(image_urls)
+        target_cap = effective_max_items if effective_max_items is not None else len(queued_items)
 
-        for idx, img_url in enumerate(image_urls, start=1):
+        for idx, (img_url, item_referer, item_title, filename_prefix) in enumerate(queued_items, start=1):
             if cancel_event is not None and cancel_event.is_set():
                 _emit("[babepedia] Cancelled by user.", "WARNING")
                 raise DownloadCancelledError()
@@ -574,6 +707,15 @@ class DownloadRunner:
             if effective_max_items is not None and downloaded >= effective_max_items:
                 reached_limit = True
                 break
+
+            img_headers: dict[str, str] = {
+                "User-Agent": BROWSER_HTML_USER_AGENT,
+                "Accept": "image/avif,image/webp,image/apng,image/*,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+                "Referer": item_referer or final_url or clean_url,
+            }
+            if cookie_hdr:
+                img_headers["Cookie"] = cookie_hdr
 
             try:
                 data, content_type = self._fetch_babepedia_image_sync(img_url, img_headers)
@@ -596,6 +738,8 @@ class DownloadRunner:
             if not raw_name or "." not in raw_name:
                 ext = _BABEPEDIA_CONTENT_TYPE_EXT.get(content_type, ".jpg")
                 raw_name = f"{display_name or 'Babepedia'}_{idx:03d}{ext}"
+            if filename_prefix:
+                raw_name = f"{filename_prefix}_{raw_name}"
             safe_name = sanitize_filename(raw_name) or f"babepedia_{idx:03d}.jpg"
             stem, dot, suffix = safe_name.rpartition(".")
             if not dot:
@@ -618,9 +762,9 @@ class DownloadRunner:
                 "source": "Babepedia",
                 "source_name": "Babepedia",
                 "person_name": display_name,
-                "title": f"{display_name} — Babepedia" if display_name else "Babepedia Gallery",
+                "title": item_title or (f"{display_name} — Babepedia" if display_name else "Babepedia Gallery"),
                 "url": img_url,
-                "source_url": clean_url,
+                "source_url": item_referer or clean_url,
                 "filename": candidate_name,
             }
             Path(f"{dest_file}.json").write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
@@ -640,7 +784,7 @@ class DownloadRunner:
                 reached_limit = True
                 break
 
-            if sleep_sec > 0 and idx < len(image_urls):
+            if sleep_sec > 0 and idx < len(queued_items):
                 if cancel_event is not None:
                     if cancel_event.wait(timeout=sleep_sec):
                         _emit("[babepedia] Cancelled by user.", "WARNING")
