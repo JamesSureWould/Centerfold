@@ -1,15 +1,19 @@
 # Centerfold Stage 1 Source Classification Rules (/config/sources.yaml)
 #
-# Rules are evaluated in descending priority order against downloaded
-# sidecar metadata (--write-metadata / --write-info-json), source URLs,
-# gallery titles, subreddits, tags, and original filenames before atomic
-# placement into /media.
+# "Source" represents where a photo or video was originally taken, published,
+# or posted (magazine, studio, brand, or first-party creator/social platform),
+# NOT aggregator/mirror sites like Reddit or Babepedia.
+#
+# Rules are evaluated in descending priority order against sidecar metadata
+# (--write-metadata / --write-info-json), original URLs, gallery titles,
+# studio/publication credits, tags, and original filenames before atomic
+# placement into /data.
 #
 # Destination layout invariant:
-#   Identified person + matched source -> /media/People/<Person Name>/<Source Name>/<Clean Filename>
-#   Identified person + unknown source -> /media/People/<Person Name>/Gallery/Photos/ (images)
-#                                      -> /media/People/<Person Name>/Gallery/Clips/  (videos/GIFs)
-#   Unattributed media                 -> /media/_Unsorted/<Clean Filename>
+#   Identified person + matched source -> /data/People/<Person Name>/<Source Name>/<Clean Filename>
+#   Identified person + unknown source -> /data/People/<Person Name>/Gallery/Photos/ (images)
+#                                      -> /data/People/<Person Name>/Gallery/Clips/  (videos/GIFs)
+#   Unattributed media                 -> /data/_Unsorted/<Clean Filename>
 
 version: 1
 
@@ -29,9 +33,35 @@ rules:
       - cyber girl
       - playboy plus
     patterns:
-      - '(?i)\bplayboy(?:\s+(?:plus|magazine|shoot|issue|centerfold))?\b'
+      - '(?i)\bplayboy(?:\s+(?:plus|magazine|shoot|issue|centerfold|special\s+edition))?\b'
       - '(?i)\bpb[-_\s]?(?:shoot|issue|set|pmoy|pmom)\b'
       - '(?i)\bplaymate(?:\s+of\s+the\s+(?:month|year))?\b'
+
+  - slug: penthouse
+    name: Penthouse
+    category: publication
+    priority: 98
+    domains:
+      - penthouse.com
+      - penthousegold.com
+    keywords:
+      - penthouse
+      - penthouse pet
+    patterns:
+      - '(?i)\bpenthouse(?:\s+(?:pet|magazine|shoot|issue|centerfold))?\b'
+
+  - slug: hustler
+    name: Hustler
+    category: publication
+    priority: 97
+    domains:
+      - hustler.com
+      - hustlermagazine.com
+    keywords:
+      - hustler
+      - hustler honey
+    patterns:
+      - '(?i)\bhustler(?:\s+(?:magazine|honey|shoot|issue))?\b'
 
   - slug: sports-illustrated
     name: Sports Illustrated
@@ -78,6 +108,18 @@ rules:
     patterns:
       - '(?i)\bmaxim(?:\s+(?:magazine|shoot|issue|hot\s*100|cover|australia|uk))?\b'
 
+  - slug: fhm
+    name: FHM
+    category: publication
+    priority: 91
+    domains:
+      - fhm.com
+    keywords:
+      - fhm
+      - fhm magazine
+    patterns:
+      - '(?i)\bfhm(?:\s+(?:magazine|uk|us|australia|shoot|cover|100))?\b'
+
   - slug: esquire
     name: Esquire
     category: publication
@@ -101,10 +143,21 @@ rules:
     patterns:
       - "(?i)\\bharper'?s\\s+bazaar\\b"
 
+  - slug: vanity-fair
+    name: Vanity Fair
+    category: publication
+    priority: 88
+    domains:
+      - vanityfair.com
+    keywords:
+      - vanity fair
+    patterns:
+      - '(?i)\bvanity\s+fair\b'
+
   - slug: gq
     name: GQ
     category: publication
-    priority: 85
+    priority: 86
     domains:
       - gq.com
       - gq-magazine.co.uk
@@ -125,6 +178,88 @@ rules:
       - elle shoot
     patterns:
       - '(?i)\belle\s+(?:magazine|editorial|cover|shoot|uk|us|france)\b'
+
+  - slug: cosmopolitan
+    name: Cosmopolitan
+    category: publication
+    priority: 84
+    domains:
+      - cosmopolitan.com
+    keywords:
+      - cosmopolitan
+    patterns:
+      - '(?i)\bcosmopolitan(?:\s+(?:magazine|cover|shoot|uk|us))?\b'
+
+  - slug: rolling-stone
+    name: Rolling Stone
+    category: publication
+    priority: 84
+    domains:
+      - rollingstone.com
+    keywords:
+      - rolling stone
+    patterns:
+      - '(?i)\brolling\s+stone\b'
+
+  - slug: victorias-secret
+    name: Victorias Secret
+    category: publication
+    priority: 82
+    domains:
+      - victoriassecret.com
+    keywords:
+      - victoria's secret
+      - victorias secret
+    patterns:
+      - "(?i)\\bvictoria'?s\\s+secret\\b"
+
+  - slug: metart
+    name: MetArt
+    category: studio
+    priority: 80
+    domains:
+      - metart.com
+      - metartx.com
+    keywords:
+      - metart
+      - met-art
+    patterns:
+      - '(?i)\bmet[-_\s]?art(?:x)?\b'
+
+  - slug: hegre
+    name: Hegre
+    category: studio
+    priority: 80
+    domains:
+      - hegre.com
+      - hegre-art.com
+    keywords:
+      - hegre
+      - hegre-art
+    patterns:
+      - '(?i)\bhegre(?:[-_\s]?art)?\b'
+
+  - slug: onlyfans
+    name: OnlyFans
+    category: creator
+    priority: 76
+    domains:
+      - onlyfans.com
+    keywords:
+      - onlyfans
+    patterns:
+      - '(?i)\bonlyfans\b'
+
+  - slug: fansly
+    name: Fansly
+    category: creator
+    priority: 75
+    domains:
+      - fansly.com
+    keywords:
+      - fansly
+    patterns:
+      - '(?i)\bfansly\b'
 
   - slug: patreon
     name: Patreon
@@ -153,6 +288,21 @@ rules:
     patterns:
       - '(?i)\b(?:instagram|instastory|ig[-_\s](?:story|reel|post|live))\b'
 
+  - slug: tiktok
+    name: TikTok
+    category: social
+    priority: 64
+    domains:
+      - tiktok.com
+      - vm.tiktok.com
+      - vt.tiktok.com
+      - tiktokcdn.com
+    keywords:
+      - tiktok
+      - tik tok
+    patterns:
+      - '(?i)\btik\s*tok\b'
+
   - slug: twitter-x
     name: Twitter X
     category: social
@@ -170,26 +320,73 @@ rules:
     patterns:
       - '(?i)\b(?:twitter|tweet|x\.com/[a-z0-9_]+/status)\b'
 
-  - slug: reddit
-    name: Reddit
+  - slug: youtube
+    name: YouTube
+    category: social
+    priority: 61
+    domains:
+      - youtube.com
+      - youtu.be
+    keywords:
+      - youtube
+    patterns:
+      - '(?i)\byoutube\b'
+
+  - slug: threads
+    name: Threads
+    category: social
+    priority: 60
+    domains:
+      - threads.net
+    keywords:
+      - threads.net
+    patterns:
+      - '(?i)\bthreads\.net\b'
+
+  - slug: bluesky
+    name: Bluesky
+    category: social
+    priority: 60
+    domains:
+      - bsky.app
+    keywords:
+      - bluesky
+      - bsky.app
+    patterns:
+      - '(?i)\b(?:bluesky|bsky\.app)\b'
+
+  - slug: tumblr
+    name: Tumblr
+    category: social
+    priority: 59
+    domains:
+      - tumblr.com
+    keywords:
+      - tumblr
+    patterns:
+      - '(?i)\btumblr\b'
+
+  - slug: snapchat
+    name: Snapchat
     category: social
     priority: 58
     domains:
-      - reddit.com
-      - old.reddit.com
-      - redd.it
-      - i.redd.it
-      - v.redd.it
+      - snapchat.com
     keywords:
-      - reddit
-      - subreddit
-      - r/gentlemanboners
-      - r/celebs
-      - r/oldschoolcool
-      - r/fashionporn
+      - snapchat
     patterns:
-      - '(?i)\br/[a-z0-9_]{2,32}\b'
-      - '(?i)\b(?:reddit|redd\.it)\b'
+      - '(?i)\bsnapchat\b'
+
+  - slug: vsco
+    name: VSCO
+    category: social
+    priority: 58
+    domains:
+      - vsco.co
+    keywords:
+      - vsco
+    patterns:
+      - '(?i)\bvsco\b'
 
   - slug: red-carpet
     name: Red Carpet

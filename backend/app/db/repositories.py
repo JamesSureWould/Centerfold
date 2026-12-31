@@ -639,10 +639,205 @@ class MediaRepository:
     def get_by_sha256(self, sha256: str) -> dict[str, Any] | None:
         with self.db.transaction() as conn:
             row = conn.execute(
-                "SELECT * FROM media_items WHERE sha256 = ?",
+                """
+                SELECT m.*, p.display_name AS person_name, s.name AS source_name
+                FROM media_items m
+                LEFT JOIN people p ON p.id = m.person_id
+                LEFT JOIN sources s ON s.id = m.source_id
+                WHERE m.sha256 = ?
+                """,
                 (sha256,),
             ).fetchone()
             return dict(row) if row else None
+
+    def find_visual_duplicate(
+        self,
+        *,
+        person_id: int | None,
+        phash: str | None,
+        width: int | None = None,
+        height: int | None = None,
+        max_hamming: int = 5,
+    ) -> dict[str, Any] | None:
+        """
+        Find a visually matching image for the same person using 64-bit dHash Hamming distance
+        and aspect-ratio compatibility so re-encoded / different-resolution copies match safely.
+        """
+        from app.services.media_processor import media_quality_score, phash_hamming_distance
+
+        if person_id is None or not phash or len(phash.strip()) != 16:
+            return None
+        clean_hash = phash.strip().lower()
+        target_ar = (float(width) / float(height)) if (width and height and width > 0 and height > 0) else None
+
+        with self.db.transaction() as conn:
+            rows = conn.execute(
+                """
+                SELECT m.*, p.display_name AS person_name, s.name AS source_name
+                FROM media_items m
+                LEFT JOIN people p ON p.id = m.person_id
+                LEFT JOIN sources s ON s.id = m.source_id
+                WHERE m.person_id = ?
+                  AND m.media_type = 'image'
+                  AND m.phash IS NOT NULL
+                """,
+                (person_id,),
+            ).fetchall()
+
+        best_row: dict[str, Any] | None = None
+        best_rank: tuple[int, int, int] | None = None
+        for row in rows:
+            dist = phash_hamming_distance(clean_hash, str(row["phash"]))
+            if dist > max_hamming:
+                continue
+            if target_ar is not None and row["width"] and row["height"]:
+                cand_ar = float(row["width"]) / float(row["height"])
+                if abs(target_ar - cand_ar) / max(target_ar, cand_ar) > 0.08:
+                    continue
+            q_px, q_sz = media_quality_score(row["width"], row["height"], row["file_size"])
+            rank = (dist, -q_px, -q_sz)
+            if best_rank is None or rank < best_rank:
+                best_rank = rank
+                best_row = dict(row)
+        return best_row
+
+    def update_media_origin_metadata(
+        self,
+        media_id: int,
+        *,
+        captured_date: str | None = None,
+        source_url: str | None = None,
+        metadata_json: str | None = None,
+        phash: str | None = None,
+    ) -> None:
+        with self.db.transaction() as conn:
+            conn.execute(
+                """
+                UPDATE media_items
+                SET captured_date = COALESCE(?, captured_date),
+                    source_url = COALESCE(?, source_url),
+                    metadata_json = COALESCE(?, metadata_json),
+                    phash = COALESCE(?, phash)
+                WHERE id = ?
+                """,
+                (captured_date, source_url, metadata_json, phash, media_id),
+            )
+
+    def replace_media_file_in_place(
+        self,
+        media_id: int,
+        *,
+        storage: StorageManager,
+        library_section: str,
+        person_id: int | None,
+        source_id: int | None,
+        media_type: str,
+        relative_path: str,
+        filename: str,
+        sha256: str,
+        file_size: int,
+        file_mtime: float,
+        mime_type: str,
+        width: int | None,
+        height: int | None,
+        duration_sec: float | None,
+        fps: float | None,
+        captured_date: str | None,
+        phash: str | None,
+        thumb_rel_path: str | None,
+        preview_rel_path: str | None,
+        classification_stage: str,
+        classification_confidence: float,
+        source_url: str | None,
+        metadata_json: str,
+    ) -> dict[str, Any]:
+        """
+        Replace an existing media record's underlying file with a higher-quality duplicate
+        while preserving media_id, favorites, tags, and avatar references, then remove the old file/cache.
+        """
+        with self.db.transaction() as conn:
+            old_row = conn.execute("SELECT * FROM media_items WHERE id = ?", (media_id,)).fetchone()
+            if old_row is None:
+                raise EntityNotFoundError(f"Media item {media_id} not found.")
+            old_rel = str(old_row["relative_path"])
+            old_thumb = old_row["thumb_rel_path"]
+            old_preview = old_row["preview_rel_path"]
+
+            conn.execute(
+                """
+                UPDATE media_items
+                SET library_section = ?,
+                    person_id = ?,
+                    source_id = ?,
+                    media_type = ?,
+                    relative_path = ?,
+                    filename = ?,
+                    sha256 = ?,
+                    file_size = ?,
+                    file_mtime = ?,
+                    mime_type = ?,
+                    width = ?,
+                    height = ?,
+                    duration_sec = ?,
+                    fps = ?,
+                    captured_date = ?,
+                    phash = COALESCE(?, phash),
+                    thumb_rel_path = ?,
+                    preview_rel_path = ?,
+                    classification_stage = ?,
+                    classification_confidence = ?,
+                    source_url = COALESCE(?, source_url),
+                    metadata_json = ?
+                WHERE id = ?
+                """,
+                (
+                    library_section,
+                    person_id,
+                    source_id,
+                    media_type,
+                    relative_path,
+                    filename,
+                    sha256,
+                    file_size,
+                    file_mtime,
+                    mime_type,
+                    width,
+                    height,
+                    duration_sec,
+                    fps,
+                    captured_date,
+                    phash,
+                    thumb_rel_path,
+                    preview_rel_path,
+                    classification_stage,
+                    classification_confidence,
+                    source_url,
+                    metadata_json,
+                    media_id,
+                ),
+            )
+
+        # Clean up replaced lower-quality file and stale cache derivatives after DB commit
+        if old_rel and old_rel != relative_path:
+            try:
+                old_abs = safe_resolve(storage.media_dir, old_rel)
+                if old_abs.is_file():
+                    old_abs.unlink(missing_ok=True)
+                    self._prune_empty_parents(old_abs.parent, storage)
+            except PathConfinementError:
+                pass
+        if old_thumb and old_thumb != thumb_rel_path:
+            try:
+                safe_resolve(storage.cache_dir, str(old_thumb)).unlink(missing_ok=True)
+            except PathConfinementError:
+                pass
+        if old_preview and old_preview != preview_rel_path:
+            try:
+                safe_resolve(storage.cache_dir, str(old_preview)).unlink(missing_ok=True)
+            except PathConfinementError:
+                pass
+
+        return self.get_by_id(media_id)
 
     def get_by_id(self, media_id: int) -> dict[str, Any]:
         with self.db.transaction() as conn:
@@ -684,11 +879,13 @@ class MediaRepository:
         classification_stage: str = "scan",
         classification_confidence: float = 1.0,
         captured_date: str | None = None,
+        phash: str | None = None,
         source_url: str | None = None,
         metadata_json: str | None = None,
     ) -> tuple[int, str]:
         meta_payload = metadata_json if metadata_json is not None else "{}"
         clean_captured = captured_date.strip() if isinstance(captured_date, str) and captured_date.strip() else None
+        clean_phash = phash.strip().lower() if isinstance(phash, str) and len(phash.strip()) == 16 else None
         with self.db.transaction() as conn:
             by_path = conn.execute(
                 "SELECT id, sha256 FROM media_items WHERE relative_path = ?",
@@ -703,6 +900,7 @@ class MediaRepository:
                         media_type = ?, filename = ?, sha256 = ?, file_size = ?, file_mtime = ?,
                         mime_type = ?, width = ?, height = ?, duration_sec = ?, fps = ?,
                         captured_date = COALESCE(?, captured_date),
+                        phash = COALESCE(?, phash),
                         thumb_rel_path = ?, preview_rel_path = ?, classification_stage = ?,
                         classification_confidence = ?,
                         source_url = COALESCE(?, source_url),
@@ -714,6 +912,7 @@ class MediaRepository:
                         media_type, filename, sha256, file_size, file_mtime,
                         mime_type, width, height, duration_sec, fps,
                         clean_captured,
+                        clean_phash,
                         thumb_rel_path, preview_rel_path, classification_stage,
                         classification_confidence,
                         source_url,
@@ -737,6 +936,7 @@ class MediaRepository:
                         file_mtime = ?, mime_type = ?, width = ?, height = ?,
                         duration_sec = ?, fps = ?,
                         captured_date = COALESCE(?, captured_date),
+                        phash = COALESCE(?, phash),
                         thumb_rel_path = ?, preview_rel_path = ?,
                         source_url = COALESCE(?, source_url)
                     WHERE id = ?
@@ -747,6 +947,7 @@ class MediaRepository:
                         file_mtime, mime_type, width, height,
                         duration_sec, fps,
                         clean_captured,
+                        clean_phash,
                         thumb_rel_path, preview_rel_path,
                         source_url,
                         media_id,
@@ -759,16 +960,16 @@ class MediaRepository:
                 INSERT INTO media_items (
                     library_section, person_id, artist_name, source_id, media_type,
                     relative_path, filename, sha256, file_size, file_mtime, mime_type,
-                    width, height, duration_sec, fps, captured_date, source_url, metadata_json,
+                    width, height, duration_sec, fps, captured_date, phash, source_url, metadata_json,
                     thumb_rel_path, preview_rel_path, classification_stage,
                     classification_confidence
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     library_section, person_id, artist_name, source_id, media_type,
                     relative_path, filename, sha256, file_size, file_mtime, mime_type,
-                    width, height, duration_sec, fps, clean_captured, source_url, meta_payload,
+                    width, height, duration_sec, fps, clean_captured, clean_phash, source_url, meta_payload,
                     thumb_rel_path, preview_rel_path, classification_stage,
                     classification_confidence,
                 ),

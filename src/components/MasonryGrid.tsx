@@ -256,15 +256,9 @@ export function MasonryGrid({
               <div className="absolute inset-x-0 bottom-0 p-3.5">
                 <p className="line-clamp-2 text-sm font-semibold text-white">{scene.title}</p>
                 <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-zinc-300">
-                  <span className="font-medium text-rose-400">Stash</span>
-                  {scene.studio_name && (
-                    <>
-                      <span className="text-zinc-500" aria-hidden="true">
-                        ·
-                      </span>
-                      <span className="truncate text-[#D6B46C]/90">{scene.studio_name}</span>
-                    </>
-                  )}
+                  <span className="truncate font-medium text-[#D6B46C]">
+                    {(scene.source_name || scene.studio_name || 'Gallery').trim() || 'Gallery'}
+                  </span>
                   {scene.date && (
                     <>
                       <span className="text-zinc-500" aria-hidden="true">

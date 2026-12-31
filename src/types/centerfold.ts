@@ -573,6 +573,7 @@ export interface StashScene {
   height: number | null;
   resolution: string | null;
   studio_name: string | null;
+  source_name?: string | null;
   rating100: number | null;
   organized: boolean;
   tags: string[];

@@ -94,7 +94,9 @@ interface PersonProfilePageProps {
   onToggleFavoriteMedia: (item: MediaItem) => Promise<void>;
 }
 
-const STASH_TAB_KEY = '__stash_scenes__';
+function getStashSceneSource(scene: StashScene): string {
+  return (scene.source_name || scene.studio_name || 'Gallery').trim() || 'Gallery';
+}
 
 function isSafeHttpUrl(raw: string | null | undefined): raw is string {
   if (!raw) return false;
@@ -190,8 +192,6 @@ export function PersonProfilePage({
   }, [activeScene, downloadDrawerOpen]);
 
   const portraitSrc = person.avatar_thumb_url || person.preview_portrait_url || null;
-  const isStashSourceActive = selectedSource === STASH_TAB_KEY;
-  const hasMatchedStashScenes = Boolean(stashScenes?.matched && stashScenes.total > 0);
   const showWhisparrBar = Boolean(
     whisparrStatus && whisparrStatus.enabled && whisparrStatus.configured,
   );
@@ -199,14 +199,56 @@ export function PersonProfilePage({
     ? Math.max(1, Math.ceil(stashScenes.total / Math.max(1, stashScenes.per_page)))
     : 1;
 
+  // Merge local library sources with Stash scenes grouped by studio (falling back to Gallery)
+  const mergedSources = useMemo<SourceBucket[]>(() => {
+    const byKey = new Map<string, SourceBucket>();
+    for (const src of sources) {
+      const normalized = src.name.trim() || 'Gallery';
+      const key = normalized.toLowerCase();
+      const existing = byKey.get(key);
+      if (existing) {
+        existing.count += src.count;
+      } else {
+        byKey.set(key, { name: normalized, slug: src.slug, count: src.count });
+      }
+    }
+    if (stashScenes?.matched && stashScenes.scenes.length > 0) {
+      for (const scene of stashScenes.scenes) {
+        const srcName = getStashSceneSource(scene);
+        const key = srcName.toLowerCase();
+        const existing = byKey.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          const slug =
+            srcName
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '') || 'gallery';
+          byKey.set(key, { name: srcName, slug, count: 1 });
+        }
+      }
+    }
+    return Array.from(byKey.values()).sort((a, b) => {
+      const aIsGallery = a.name.toLowerCase() === 'gallery';
+      const bIsGallery = b.name.toLowerCase() === 'gallery';
+      if (aIsGallery !== bIsGallery) return aIsGallery ? 1 : -1;
+      if (b.count !== a.count) return b.count - a.count;
+      return a.name.localeCompare(b.name);
+    });
+  }, [sources, stashScenes]);
+
   // Combine local media and matched Stash scenes inside one unified feed
-  const visibleLocalItems = isStashSourceActive ? [] : mediaItems;
+  const visibleLocalItems = mediaItems;
 
   const visibleStashScenes = useMemo(() => {
     if (!stashScenes?.matched || stashScenes.scenes.length === 0) return [];
-    if (selectedSource !== 'All' && !isStashSourceActive) return [];
     if (mediaType === 'photos') return [];
     let filtered = stashScenes.scenes;
+    if (selectedSource !== 'All') {
+      const target = selectedSource.toLowerCase();
+      filtered = filtered.filter((scene) => getStashSceneSource(scene).toLowerCase() === target);
+    }
     if (mediaType === 'clips') {
       filtered = filtered.filter((scene) => isShortStashScene(scene, clipMaxDurationSec));
     } else if (mediaType === 'videos') {
@@ -233,7 +275,6 @@ export function PersonProfilePage({
   }, [
     stashScenes,
     selectedSource,
-    isStashSourceActive,
     mediaType,
     clipMaxDurationSec,
     sortBy,
@@ -257,7 +298,7 @@ export function PersonProfilePage({
   const combinedVideos = (person.media_counts.videos ?? 0) + stashVideoCount;
 
   const isFeedLoading =
-    (loading && !isStashSourceActive) || (stashLoading && isStashSourceActive);
+    loading || (stashLoading && mediaItems.length === 0 && visibleStashScenes.length === 0);
 
   const handleWhisparrMonitor = async () => {
     setWhisparrBusy('monitor');
@@ -648,13 +689,13 @@ export function PersonProfilePage({
             All <span className="ml-1 font-mono tabular-nums text-zinc-500">{combinedTotal}</span>
           </button>
 
-          {sources.map((src) => (
+          {mergedSources.map((src) => (
             <button
               key={src.name}
               type="button"
               onClick={() => onSelectSource(src.name)}
               className={`whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                selectedSource === src.name
+                selectedSource.toLowerCase() === src.name.toLowerCase()
                   ? 'bg-[#D6B46C]/15 text-[#E5C989] ring-1 ring-inset ring-[#D6B46C]/35'
                   : 'text-zinc-400 hover:text-zinc-200'
               }`}
@@ -663,24 +704,6 @@ export function PersonProfilePage({
               <span className="ml-1 font-mono tabular-nums text-zinc-500">{src.count}</span>
             </button>
           ))}
-
-          {hasMatchedStashScenes && stashScenes && (
-            <button
-              type="button"
-              onClick={() => onSelectSource(STASH_TAB_KEY)}
-              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-md px-3.5 py-1.5 text-xs font-medium transition-colors ${
-                isStashSourceActive
-                  ? 'bg-[#D6B46C]/15 text-[#E5C989] ring-1 ring-inset ring-[#D6B46C]/35'
-                  : 'text-zinc-400 hover:text-zinc-200'
-              }`}
-            >
-              <Film className="h-3.5 w-3.5 text-[#E11D48]" />
-              Stash
-              <span className="ml-0.5 font-mono tabular-nums text-zinc-500">
-                {stashScenes.total}
-              </span>
-            </button>
-          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start xl:self-auto">
@@ -816,9 +839,7 @@ export function PersonProfilePage({
           emptyMessage={`No ${mediaType === 'all' ? 'items' : mediaType} found in ${
             selectedSource === 'All'
               ? person.display_name
-              : isStashSourceActive
-                ? `${person.display_name} / Stash`
-                : `${person.display_name} / ${selectedSource}`
+              : `${person.display_name} / ${selectedSource}`
           }.`}
         />
       ) : (
@@ -832,15 +853,13 @@ export function PersonProfilePage({
           emptyMessage={`No ${mediaType === 'all' ? 'items' : mediaType} found in ${
             selectedSource === 'All'
               ? person.display_name
-              : isStashSourceActive
-                ? `${person.display_name} / Stash`
-                : `${person.display_name} / ${selectedSource}`
+              : `${person.display_name} / ${selectedSource}`
           }.`}
         />
       )}
 
       {/* Local Media Pagination */}
-      {!isStashSourceActive && mediaTotalPages > 1 && (
+      {mediaTotalPages > 1 && (
         <div className="flex items-center justify-between border-t border-zinc-800/80 pt-6 text-xs text-zinc-400">
           <span className="font-mono tabular-nums">
             Local library page {mediaPage} of {mediaTotalPages} ({mediaTotal} items)
@@ -869,7 +888,7 @@ export function PersonProfilePage({
       )}
 
       {/* Stash Scenes Pagination (when matched performer spans multiple pages) */}
-      {(selectedSource === 'All' || isStashSourceActive) &&
+      {(selectedSource === 'All' || visibleStashScenes.length > 0) &&
         mediaType !== 'photos' &&
         stashScenes?.matched &&
         stashTotalPages > 1 && (
@@ -966,7 +985,7 @@ export function PersonProfilePage({
                 <h3 className="truncate text-sm font-semibold text-white">{activeScene.title}</h3>
                 <p className="mt-0.5 text-xs text-zinc-400">
                   {[
-                    activeScene.studio_name,
+                    getStashSceneSource(activeScene),
                     activeScene.date,
                     activeScene.resolution,
                     formatDuration(activeScene.duration_sec),

@@ -23,7 +23,7 @@ except ImportError:  # pragma: no cover - httpx is always installed in Docker ru
 
 from app.providers._http import BROWSER_HTML_USER_AGENT, load_cookie_header
 from app.providers.babepedia import (
-    extract_gallery_page_images,
+    extract_gallery_page_details,
     extract_profile_gallery_page_urls,
     extract_profile_gallery_urls,
 )
@@ -541,8 +541,8 @@ class DownloadRunner:
             _emit("[babepedia] Cancelled after fetching initial page.", "WARNING")
             raise DownloadCancelledError()
 
-        # Queue entries: (img_url, referer_url, item_title, filename_prefix)
-        queued_items: list[tuple[str, str, str | None, str | None]] = []
+        # Queue entries: (img_url, referer_url, item_title, filename_prefix, origin_source, gallery_date)
+        queued_items: list[tuple[str, str, str | None, str | None, str | None, str | None]] = []
         seen_img_urls: set[str] = set()
         unarchived_ready = 0
 
@@ -551,13 +551,15 @@ class DownloadRunner:
             referer: str,
             title_hint: str | None = None,
             prefix: str | None = None,
+            origin_source: str | None = None,
+            gallery_date: str | None = None,
         ) -> None:
             nonlocal unarchived_ready
             key = img_url.strip().lower()
             if key in seen_img_urls:
                 return
             seen_img_urls.add(key)
-            queued_items.append((img_url, referer, title_hint, prefix))
+            queued_items.append((img_url, referer, title_hint, prefix, origin_source, gallery_date))
             if not (use_archive and key in archived_urls):
                 unarchived_ready += 1
 
@@ -568,10 +570,12 @@ class DownloadRunner:
             return None
 
         def _crawl_gallery_pages(start_url: str, start_html: str | None, referer: str) -> tuple[str | None, int]:
-            """Extract images from a /gallery/<Slug>/<id> page and any pagination sub-pages."""
+            """Extract images + publication/source credit from a /gallery/<Slug>/<id> page and pagination sub-pages."""
             pages_to_visit: list[tuple[str, str | None]] = [(start_url, start_html)]
             visited_pages: set[str] = set()
             resolved_person: str | None = None
+            resolved_source: str | None = None
+            resolved_date: str | None = None
             added_from_gallery = 0
             gal_id = _gallery_id_from_url(start_url)
             prefix = f"Gallery_{gal_id}" if gal_id else "Gallery"
@@ -596,16 +600,31 @@ class DownloadRunner:
                         _emit(f"[babepedia] Skipped gallery page {page_url}: {exc}", "WARNING")
                         continue
 
-                g_person, g_title, g_imgs, g_next_pages = extract_gallery_page_images(
-                    p_html,
-                    final_url=p_final,
-                )
+                details = extract_gallery_page_details(p_html, final_url=p_final)
+                g_person = details["person_name"]
+                g_title = details["gallery_title"]
+                g_source = details["gallery_source"]
+                g_date = details["gallery_date"]
+                g_imgs = details["image_urls"]
+                g_next_pages = details["next_pages"]
+
                 if g_person and not resolved_person:
                     resolved_person = g_person
+                if g_source and not resolved_source:
+                    resolved_source = g_source
+                if g_date and not resolved_date:
+                    resolved_date = g_date
 
                 before_len = len(queued_items)
                 for img_u in g_imgs:
-                    _enqueue_image(img_u, p_final or page_url, g_title, prefix)
+                    _enqueue_image(
+                        img_u,
+                        p_final or page_url,
+                        g_title,
+                        prefix,
+                        resolved_source or g_source,
+                        resolved_date or g_date,
+                    )
                 added_from_gallery += len(queued_items) - before_len
 
                 for np in g_next_pages:
@@ -628,7 +647,7 @@ class DownloadRunner:
         else:
             display_name, profile_imgs = extract_profile_gallery_urls(html, final_url=final_url)
             for img_u in profile_imgs:
-                _enqueue_image(img_u, final_url or clean_url, None, None)
+                _enqueue_image(img_u, final_url or clean_url, None, None, None, None)
 
             # Determine canonical slug to safely filter linked /gallery/<Slug>/<id> pages
             path_parts = [p for p in urlparse(final_url or clean_url).path.split("/") if p]
@@ -694,7 +713,7 @@ class DownloadRunner:
         used_filenames: set[str] = set()
         target_cap = effective_max_items if effective_max_items is not None else len(queued_items)
 
-        for idx, (img_url, item_referer, item_title, filename_prefix) in enumerate(queued_items, start=1):
+        for idx, (img_url, item_referer, item_title, filename_prefix, item_origin_source, item_gallery_date) in enumerate(queued_items, start=1):
             if cancel_event is not None and cancel_event.is_set():
                 _emit("[babepedia] Cancelled by user.", "WARNING")
                 raise DownloadCancelledError()
@@ -737,10 +756,10 @@ class DownloadRunner:
             raw_name = unquote(urlparse(img_url).path.rsplit("/", 1)[-1]).strip()
             if not raw_name or "." not in raw_name:
                 ext = _BABEPEDIA_CONTENT_TYPE_EXT.get(content_type, ".jpg")
-                raw_name = f"{display_name or 'Babepedia'}_{idx:03d}{ext}"
+                raw_name = f"{display_name or 'Photo'}_{idx:03d}{ext}"
             if filename_prefix:
                 raw_name = f"{filename_prefix}_{raw_name}"
-            safe_name = sanitize_filename(raw_name) or f"babepedia_{idx:03d}.jpg"
+            safe_name = sanitize_filename(raw_name) or f"photo_{idx:03d}.jpg"
             stem, dot, suffix = safe_name.rpartition(".")
             if not dot:
                 stem = safe_name
@@ -756,17 +775,31 @@ class DownloadRunner:
             dest_file = safe_resolve(staging_dir, candidate_name)
             dest_file.write_bytes(data)
 
-            sidecar = {
+            # Extract gallery folder hint from /galleries/<FolderName>/001.jpg when present
+            img_path_parts = [unquote(p) for p in urlparse(img_url).path.split("/") if p]
+            gallery_folder_hint: str | None = None
+            if len(img_path_parts) >= 3 and img_path_parts[0].lower() == "galleries":
+                gallery_folder_hint = img_path_parts[1]
+
+            # Do NOT set Babepedia as the media source: profile photos file under Gallery
+            # while sub-galleries carry their true publication/studio credit (e.g. Playboy).
+            sidecar: dict[str, Any] = {
                 "extractor": "babepedia",
                 "category": "babepedia",
-                "source": "Babepedia",
-                "source_name": "Babepedia",
                 "person_name": display_name,
-                "title": item_title or (f"{display_name} — Babepedia" if display_name else "Babepedia Gallery"),
                 "url": img_url,
                 "source_url": item_referer or clean_url,
                 "filename": candidate_name,
             }
+            if item_title:
+                sidecar["title"] = item_title
+                sidecar["gallery_title"] = item_title
+            if item_origin_source:
+                sidecar["origin_source"] = item_origin_source
+            if gallery_folder_hint:
+                sidecar["gallery_folder"] = gallery_folder_hint
+            if item_gallery_date:
+                sidecar["date"] = item_gallery_date
             Path(f"{dest_file}.json").write_text(json.dumps(sidecar, indent=2), encoding="utf-8")
 
             if use_archive and archive_file is not None:

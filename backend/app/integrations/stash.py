@@ -513,6 +513,7 @@ class StashIntegration(ExternalIntegration):
             width = primary_file.get("width")
             height = primary_file.get("height")
             studio = s.get("studio") or {}
+            studio_name = str(studio.get("name") or "").strip() or None
             paths = s.get("paths") or {}
 
             title = str(s.get("title") or "").strip()
@@ -533,7 +534,8 @@ class StashIntegration(ExternalIntegration):
                         int(width) if width else None,
                         int(height) if height else None,
                     ),
-                    "studio_name": str(studio.get("name") or "").strip() or None,
+                    "studio_name": studio_name,
+                    "source_name": studio_name or "Gallery",
                     "rating100": s.get("rating100"),
                     "organized": bool(s.get("organized", False)),
                     "tags": [

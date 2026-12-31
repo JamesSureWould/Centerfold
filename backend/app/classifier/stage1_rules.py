@@ -21,6 +21,68 @@ from app.storage import sanitize_filename, sanitize_path_segment
 _SLUG_PATTERN = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 _ALLOWED_CATEGORIES = frozenset({"publication", "social", "creator", "event", "studio", "general", "other"})
 
+# Aggregator / mirror sites that host or repost media rather than being the original source
+AGGREGATOR_HOSTS = frozenset({
+    "reddit.com",
+    "old.reddit.com",
+    "redd.it",
+    "i.redd.it",
+    "v.redd.it",
+    "babepedia.com",
+    "boobpedia.com",
+    "imgur.com",
+    "i.imgur.com",
+    "redgifs.com",
+    "imagefap.com",
+    "bellazon.com",
+})
+
+AGGREGATOR_SOURCE_SLUGS = frozenset({
+    "reddit",
+    "babepedia",
+    "boobpedia",
+    "imgur",
+    "redgifs",
+    "imagefap",
+    "bellazon",
+    "default",
+})
+
+
+def is_aggregator_host(host: str | None) -> bool:
+    clean = (host or "").strip().lower()
+    if not clean:
+        return False
+    return any(_host_matches(clean, dom) for dom in AGGREGATOR_HOSTS)
+
+
+def is_aggregator_source_name(name: str | None) -> bool:
+    clean = re.sub(r"[^a-z0-9]+", "", (name or "").strip().lower())
+    return clean in AGGREGATOR_SOURCE_SLUGS
+
+
+def is_specific_source_name(name: str | None) -> bool:
+    """Return True when name represents a real original publication, studio, or first-party platform."""
+    raw = (name or "").strip()
+    if not raw:
+        return False
+    low = raw.lower()
+    if low in ("gallery", "_general", "general", "unknown", "none", "n/a", "unclassified"):
+        return False
+    return not is_aggregator_source_name(raw)
+
+
+def _clean_explicit_origin_source(raw: str | None) -> str | None:
+    """Sanitize an explicit studio/publication/credit string (e.g. Stash studio or Babepedia gallery source)."""
+    if not raw:
+        return None
+    cleaned = re.sub(r"\s+", " ", str(raw)).strip(" -–—|:;,./")
+    if len(cleaned) < 2 or len(cleaned) > 80:
+        return None
+    if not is_specific_source_name(cleaned):
+        return None
+    return sanitize_path_segment(cleaned, fallback="") or None
+
 
 @dataclass(slots=True)
 class SourceRule:
@@ -206,6 +268,33 @@ class Stage1RulesClassifier(ClassificationStage):
         self.reload_if_changed()
         return list(self._rules)
 
+    def resolve_canonical_source(self, raw_name: str | None) -> tuple[str | None, str]:
+        """
+        Normalize a slug or explicit source string (e.g. 'instagram' -> ('Instagram', 'social'),
+        'playboy plus' -> ('Playboy', 'publication')). Returns (None, 'general') for aggregators/Gallery.
+        """
+        self.reload_if_changed()
+        clean = _clean_explicit_origin_source(raw_name)
+        if not clean:
+            return None, "general"
+        low = clean.lower()
+        norm_slug = re.sub(r"[^a-z0-9]+", "-", low).strip("-")
+        for rule in self._rules:
+            if rule.slug in AGGREGATOR_SOURCE_SLUGS or is_aggregator_source_name(rule.name):
+                continue
+            if rule.slug == norm_slug or rule.name.lower() == low:
+                return rule.name, rule.category
+        for rule in self._rules:
+            if rule.slug in AGGREGATOR_SOURCE_SLUGS or is_aggregator_source_name(rule.name):
+                continue
+            for pat in rule.compiled_patterns:
+                if pat.search(clean):
+                    return rule.name, rule.category
+            for kw in rule.keywords:
+                if kw and kw in low:
+                    return rule.name, rule.category
+        return clean, "publication"
+
     def read_raw_yaml(self) -> str:
         if not self.sources_yaml_path.exists():
             return "version: 1\nrules: []\n"
@@ -270,39 +359,47 @@ class Stage1RulesClassifier(ClassificationStage):
     async def classify(self, item: ClassificationInput) -> ClassificationResult | None:
         self.reload_if_changed()
 
-        host = _extract_host(item.source_url)
-        searchable_parts = [
-            item.filename or "",
-            item.title or "",
-            item.description or "",
-            " ".join(item.tags or []),
+        active_rules = [
+            r
+            for r in self._rules
+            if r.slug not in AGGREGATOR_SOURCE_SLUGS and not is_aggregator_source_name(r.name)
         ]
+
+        # Pass 0: Explicit original studio / publication / credit metadata (e.g. Stash studio, Babepedia gallery source)
         if item.extra_metadata:
-            for key in (
-                "category",
-                "subcategory",
-                "subreddit",
-                "site",
-                "extractor",
-                "extractor_key",
-                "uploader",
-                "album",
-                "magazine",
-                "webpage_url",
+            for meta_key, default_cat in (
+                ("studio", "studio"),
+                ("studio_name", "studio"),
+                ("origin_source", "publication"),
+                ("magazine", "publication"),
+                ("publisher", "publication"),
             ):
-                val = item.extra_metadata.get(key)
-                if isinstance(val, str) and val.strip():
-                    if key == "subreddit" and not val.lower().startswith("r/"):
-                        searchable_parts.append(f"r/{val.strip()}")
-                    else:
-                        searchable_parts.append(val.strip())
+                raw_origin = item.extra_metadata.get(meta_key)
+                clean_origin = _clean_explicit_origin_source(
+                    raw_origin if isinstance(raw_origin, str) else None
+                )
+                if not clean_origin:
+                    continue
+                canonical_name, canonical_cat = self.resolve_canonical_source(clean_origin)
+                if canonical_name:
+                    effective_cat = default_cat if canonical_name == clean_origin else canonical_cat
+                    slug = re.sub(r"[^a-z0-9]+", "-", canonical_name.lower()).strip("-") or "source"
+                    return ClassificationResult(
+                        source_slug=slug,
+                        source_name=canonical_name,
+                        source_category=effective_cat,
+                        stage=self.stage_name,
+                        confidence=0.96,
+                        matched_rule=slug,
+                        matched_reason=f"Explicit {meta_key} metadata '{clean_origin}'",
+                        clean_filename=build_clean_filename(item.filename, canonical_name),
+                    )
 
-        haystack = " | ".join(part for part in searchable_parts if part)
-        haystack_lower = haystack.lower()
+        host = _extract_host(item.source_url)
 
-        # Pass 1: Explicit domain match (highest confidence)
-        if host:
-            for rule in self._rules:
+        # Pass 1: Explicit first-party URL domain match (skip aggregator/mirror hosts like Reddit & Babepedia)
+        if host and not is_aggregator_host(host):
+            for rule in active_rules:
                 for domain in rule.domains:
                     if _host_matches(host, domain):
                         return ClassificationResult(
@@ -316,8 +413,37 @@ class Stage1RulesClassifier(ClassificationStage):
                             clean_filename=build_clean_filename(item.filename, rule.name),
                         )
 
-        # Pass 2: Compiled regex patterns against filename & metadata
-        for rule in self._rules:
+        searchable_parts = [
+            item.filename or "",
+            item.title or "",
+            item.description or "",
+            " ".join(item.tags or []),
+        ]
+        if item.extra_metadata:
+            for key in (
+                "album",
+                "gallery_title",
+                "gallery_folder",
+                "magazine",
+                "publisher",
+                "studio",
+                "studio_name",
+                "origin_source",
+                "site",
+            ):
+                val = item.extra_metadata.get(key)
+                if isinstance(val, str) and val.strip() and not is_aggregator_source_name(val):
+                    searchable_parts.append(val.strip())
+            # Include webpage_url only when it points to a first-party non-aggregator domain
+            wp = item.extra_metadata.get("webpage_url")
+            if isinstance(wp, str) and wp.strip() and not is_aggregator_host(_extract_host(wp)):
+                searchable_parts.append(wp.strip())
+
+        haystack = " | ".join(part for part in searchable_parts if part)
+        haystack_lower = haystack.lower()
+
+        # Pass 2: Compiled regex patterns against title, filename, album, and origin metadata
+        for rule in active_rules:
             for pattern in rule.compiled_patterns:
                 match = pattern.search(haystack)
                 if match:
@@ -333,7 +459,7 @@ class Stage1RulesClassifier(ClassificationStage):
                     )
 
         # Pass 3: Keyword matches
-        for rule in self._rules:
+        for rule in active_rules:
             for keyword in rule.keywords:
                 if keyword and keyword in haystack_lower:
                     return ClassificationResult(
@@ -348,3 +474,4 @@ class Stage1RulesClassifier(ClassificationStage):
                     )
 
         return None
+

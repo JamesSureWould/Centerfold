@@ -720,14 +720,11 @@ export default function App() {
       setProfilePerson(null);
       return;
     }
-    const effectiveSource =
-      profileSourceFilter === '__stash_scenes__' ? 'All' : profileSourceFilter;
-
     setProfileLoading(true);
     if (backendConnected) {
       try {
         const res = await centerfoldApi.getPersonProfile(activePersonId, {
-          source: effectiveSource,
+          source: profileSourceFilter,
           mediaType: profileMediaType,
           clipMaxDurationSec,
           sortBy: profileSortBy,
@@ -781,7 +778,7 @@ export default function App() {
 
     const filteredMedia = sortMediaItemsLocally(
       allForPerson.filter((m) => {
-        if (effectiveSource !== 'All' && (m.source_name || 'Gallery') !== effectiveSource) {
+        if (profileSourceFilter !== 'All' && (m.source_name || 'Gallery') !== profileSourceFilter) {
           return false;
         }
         return matchesMediaTypeFilter(m, profileMediaType, clipMaxDurationSec);

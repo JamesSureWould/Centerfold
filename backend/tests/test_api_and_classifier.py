@@ -56,16 +56,53 @@ class Stage1ClassifierTest(unittest.TestCase):
             )
             self.assertEqual(res_twitter.source_name, "Twitter X")
 
-            res_reddit = asyncio.run(
+            res_tiktok = asyncio.run(
+                pipeline.classify(
+                    ClassificationInput(
+                        filename="clip.mp4",
+                        source_url="https://www.tiktok.com/@creator/video/71234567890",
+                    )
+                )
+            )
+            self.assertEqual(res_tiktok.source_name, "TikTok")
+
+            # Generic Reddit re-host leaves source blank -> Gallery (not "Reddit")
+            res_reddit_generic = asyncio.run(
                 pipeline.classify(
                     ClassificationInput(
                         filename="editorial_shot.jpg",
+                        source_url="https://www.reddit.com/r/OldSchoolCool/comments/abc123/classic_shot/",
                         title="Classic cover shoot",
                         extra_metadata={"subreddit": "OldSchoolCool"},
                     )
                 )
             )
-            self.assertEqual(res_reddit.source_name, "Reddit")
+            self.assertIsNone(res_reddit_generic.source_name)
+            self.assertEqual(res_reddit_generic.stage, "unclassified")
+
+            # Reddit post naming the original publication resolves to that publication
+            res_reddit_playboy = asyncio.run(
+                pipeline.classify(
+                    ClassificationInput(
+                        filename="editorial_shot.jpg",
+                        source_url="https://www.reddit.com/r/OldSchoolCool/comments/def456/playboy/",
+                        title="Playboy centerfold 1994",
+                        extra_metadata={"subreddit": "OldSchoolCool"},
+                    )
+                )
+            )
+            self.assertEqual(res_reddit_playboy.source_name, "Playboy")
+
+            # Explicit Stash studio metadata resolves directly to the studio name
+            res_studio = asyncio.run(
+                pipeline.classify(
+                    ClassificationInput(
+                        filename="scene_01.mp4",
+                        extra_metadata={"studio": "Vixen"},
+                    )
+                )
+            )
+            self.assertEqual(res_studio.source_name, "Vixen")
 
             res_unknown = asyncio.run(
                 pipeline.classify(

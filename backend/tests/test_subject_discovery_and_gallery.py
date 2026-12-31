@@ -388,7 +388,7 @@ class SubjectDiscoveryAndGalleryTests(unittest.TestCase):
         self.assertEqual(len(fake_worker.calls), 1)
         self.assertEqual(fake_worker.calls[0]["urls"], ["https://www.babepedia.com/babe/Sofia_Gomez"])
         self.assertEqual(fake_worker.calls[0]["tool"], "gallery-dl")
-        self.assertEqual(fake_worker.calls[0]["source_override"], "Babepedia")
+        self.assertIsNone(fake_worker.calls[0]["source_override"])
         self.assertEqual(fake_worker.calls[0]["max_items"], 60)
 
         # Verify Reddit subreddits + selected social were staged ready-to-run (enabled=False)
@@ -641,7 +641,7 @@ class SubjectDiscoveryAndGalleryTests(unittest.TestCase):
         self.assertTrue(all("Mozilla/5.0" in h.get("User-Agent", "") for h in seen_headers))
         self.assertTrue(all("babepedia.com" in h.get("Referer", "") for h in seen_headers))
 
-        # Stage Run 1 into /data/People/Sofia Gomez/Babepedia/Photos/
+        # Stage Run 1: Babepedia profile photos have no specific original publication -> Gallery/Photos/
         person = self.people_repo.create_person(display_name="Sofia Gomez")
         stage1 = Stage1RulesClassifier(self.storage.sources_yaml_path)
         staging = StagingPipeline(
@@ -657,20 +657,20 @@ class SubjectDiscoveryAndGalleryTests(unittest.TestCase):
                 job_id=job1["id"],
                 submitted_url="https://www.babepedia.com/babe/Sofia_Gomez",
                 person_id=int(person["id"]),
-                source_override="Babepedia",
+                source_override="Babepedia",  # Even legacy aggregator overrides are ignored
             )
         )
         self.assertEqual(ingest["imported"], 3)
-        babe_dir = self.media_dir / "People" / "Sofia Gomez" / "Babepedia"
-        self.assertEqual(len(list(babe_dir.glob("*.jpg"))), 3)
+        gallery_dir = self.media_dir / "People" / "Sofia Gomez" / "Gallery" / "Photos"
+        self.assertEqual(len(list(gallery_dir.glob("*.jpg"))), 3)
         sources = self.people_repo.get_person_sources(int(person["id"]))
-        self.assertEqual(sources[0]["name"], "Babepedia")
+        self.assertEqual(sources[0]["name"], "Gallery")
         self.assertEqual(sources[0]["count"], 3)
 
         # Run 2 with archive enabled: skips first 3 already-archived photos and downloads the next 3!
         job2 = self.jobs_repo.create_job(
             "download",
-            payload={"url": "https://www.babepedia.com/babe/Sofia_Gomez", "source_override": "Babepedia"},
+            payload={"url": "https://www.babepedia.com/babe/Sofia_Gomez", "source_override": None},
         )
         outcome2 = runner.run(
             job_id=job2["id"],
@@ -799,7 +799,7 @@ class SubjectDiscoveryAndGalleryTests(unittest.TestCase):
         # Babepedia gallery pull MUST be queued automatically in the background
         self.assertEqual(len(follow_res["queued_jobs"]), 1)
         self.assertEqual(fake_worker.calls[0]["urls"], ["https://www.babepedia.com/babe/Sofia_Gomez"])
-        self.assertEqual(fake_worker.calls[0]["source_override"], "Babepedia")
+        self.assertIsNone(fake_worker.calls[0]["source_override"])
 
         # Matching Reddit subreddits discovered via autocomplete MUST be staged automatically as Download Sources
         staged_urls = {u for s in follow_res["auto_created_schedules"] for u in s["urls"]}
@@ -1037,6 +1037,483 @@ class SubjectDiscoveryAndGalleryTests(unittest.TestCase):
         staged_urls = {u for s in follow_res["auto_created_schedules"] for u in s["urls"]}
         self.assertIn("https://www.reddit.com/r/SydneySweeney/", staged_urls)
         self.assertFalse(any("/search/?q=" in u for u in staged_urls))
+
+    def test_origin_based_source_rules_exclude_aggregators_and_accept_platforms_and_studios(self) -> None:
+        import re
+        from app.classifier import ClassificationInput, ClassificationPipeline, Stage1RulesClassifier
+        from app.classifier.stage1_rules import SourceRule
+
+        stage1 = Stage1RulesClassifier(self.storage.sources_yaml_path)
+        if not stage1.rules:
+            # Sandbox without PyYAML: seed equivalent core rules directly
+            stage1._rules = [
+                SourceRule(
+                    slug="playboy",
+                    name="Playboy",
+                    category="publication",
+                    priority=100,
+                    domains=["playboy.com"],
+                    keywords=["playboy", "playmate"],
+                    patterns=[r"\bplayboy\b"],
+                    compiled_patterns=[re.compile(r"\bplayboy\b", re.IGNORECASE)],
+                ),
+                SourceRule(
+                    slug="instagram",
+                    name="Instagram",
+                    category="social",
+                    priority=70,
+                    domains=["instagram.com", "instagr.am"],
+                    keywords=["instagram"],
+                    patterns=[r"\binstagram\b"],
+                    compiled_patterns=[re.compile(r"\binstagram\b", re.IGNORECASE)],
+                ),
+                SourceRule(
+                    slug="tiktok",
+                    name="TikTok",
+                    category="social",
+                    priority=70,
+                    domains=["tiktok.com"],
+                    keywords=["tiktok"],
+                    patterns=[r"\btiktok\b"],
+                    compiled_patterns=[re.compile(r"\btiktok\b", re.IGNORECASE)],
+                ),
+                SourceRule(
+                    slug="twitter_x",
+                    name="Twitter X",
+                    category="social",
+                    priority=65,
+                    domains=["x.com", "twitter.com"],
+                    keywords=["twitter"],
+                    patterns=[r"\btwitter\b"],
+                    compiled_patterns=[re.compile(r"\btwitter\b", re.IGNORECASE)],
+                ),
+                # Even if an old config still has a legacy reddit rule, aggregator hosts must NOT match
+                SourceRule(
+                    slug="reddit",
+                    name="Reddit",
+                    category="social",
+                    priority=60,
+                    domains=["reddit.com"],
+                    keywords=["reddit"],
+                    patterns=[r"\breddit\b"],
+                    compiled_patterns=[re.compile(r"\breddit\b", re.IGNORECASE)],
+                ),
+            ]
+        pipeline = ClassificationPipeline(stage1=stage1)
+
+        # First-party platforms stay as their own source
+        ig = asyncio.run(
+            pipeline.classify(
+                ClassificationInput(
+                    filename="post_001.jpg",
+                    source_url="https://www.instagram.com/p/ABC123/",
+                )
+            )
+        )
+        self.assertEqual(ig.source_name, "Instagram")
+
+        tt = asyncio.run(
+            pipeline.classify(
+                ClassificationInput(
+                    filename="dance_clip.mp4",
+                    source_url="https://www.tiktok.com/@creator/video/987654321",
+                )
+            )
+        )
+        self.assertEqual(tt.source_name, "TikTok")
+
+        # Aggregators (Reddit & Babepedia) leave source blank (Gallery) when no original credit exists
+        reddit_plain = asyncio.run(
+            pipeline.classify(
+                ClassificationInput(
+                    filename="candid_01.jpg",
+                    source_url="https://www.reddit.com/r/MiriamGonzalez/comments/xyz/candid/",
+                    title="Miriam Gonzalez smiling",
+                    extra_metadata={"subreddit": "MiriamGonzalez", "extractor": "reddit"},
+                )
+            )
+        )
+        self.assertIsNone(reddit_plain.source_name)
+
+        babe_plain = asyncio.run(
+            pipeline.classify(
+                ClassificationInput(
+                    filename="Miriam_Gonzalez.jpg",
+                    source_url="https://www.babepedia.com/babe/Miriam_Gonzalez",
+                    title="Miriam Gonzalez",
+                )
+            )
+        )
+        self.assertIsNone(babe_plain.source_name)
+
+        # Aggregator post that explicitly names the publication/watermark resolves to that publication
+        reddit_playboy = asyncio.run(
+            pipeline.classify(
+                ClassificationInput(
+                    filename="scan_02.jpg",
+                    source_url="https://www.reddit.com/r/MiriamGonzalez/comments/abc/playboy/",
+                    title="Miriam Gonzalez - Playboy Cyber Girl",
+                    extra_metadata={"subreddit": "MiriamGonzalez"},
+                )
+            )
+        )
+        self.assertEqual(reddit_playboy.source_name, "Playboy")
+
+        # Stash studio metadata resolves directly to that studio
+        stash_studio = asyncio.run(
+            pipeline.classify(
+                ClassificationInput(
+                    filename="scene_4k.mp4",
+                    extra_metadata={"studio": "Vixen"},
+                )
+            )
+        )
+        self.assertEqual(stash_studio.source_name, "Vixen")
+
+    def test_babepedia_miriam_gonzalez_profile_gallery_and_playboy_album_duplicate_quality_arbitration(self) -> None:
+        """
+        End-to-end verification of the Miriam Gonzalez example:
+          - https://www.babepedia.com/babe/Miriam_Gonzalez profile photos -> Gallery/Photos/
+          - https://www.babepedia.com/gallery/Miriam_Gonzalez/370020 (Source: Playboy) -> Playboy/
+          - Duplicate photo 1 (profile lower-res 800x1200 in Gallery, album higher-res 1600x2400 in Playboy):
+              upgrades file bytes in-place to 1600x2400 AND promotes source from Gallery -> Playboy.
+          - Duplicate photo 2 (profile higher-res 2000x3000 in Gallery, album lower-res 1000x1500 in Playboy):
+              keeps higher-res 2000x3000 bytes AND promotes source from Gallery -> Playboy.
+          - Unique profile photo 3 stays in Gallery/Photos/.
+          - Unique album photo 4 lands in Playboy/.
+        """
+        import re
+        import struct
+        from app.classifier import ClassificationPipeline, Stage1RulesClassifier
+        from app.classifier.stage1_rules import SourceRule
+        from app.services.download_profiles import DownloadSourceProfile
+        from app.services.downloader import DownloadRunner
+        from app.services.staging import StagingPipeline
+
+        def make_png(width: int, height: int, marker: bytes) -> bytes:
+            ihdr = struct.pack(">I4sIIBBBBB", 13, b"IHDR", width, height, 8, 2, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + ihdr + b"\x00\x00\x00\x00" + marker + (b"\x00" * 128)
+
+        miriam_profile_html = """<!doctype html>
+        <html>
+        <head><link rel="canonical" href="https://www.babepedia.com/babe/Miriam_Gonzalez" /></head>
+        <body>
+          <main id="content">
+            <h1 id="babename">Miriam Gonzalez</h1>
+            <div id="profimg">
+              <a class="img" href="/pics/Miriam_Gonzalez_dup1_low.png"></a>
+            </div>
+            <div class="gallery useruploads2">
+              <a class="img" href="/pics/Miriam_Gonzalez_dup2_high.png"></a>
+              <a class="img" href="/pics/Miriam_Gonzalez_only_profile.png"></a>
+            </div>
+            <div class="separate">
+              <h2>Miriam Gonzalez Galleries</h2>
+              <div id="thumbs" class="thumbsblock">
+                <div class="thumbshot">
+                  <a href="/gallery/Miriam_Gonzalez/370020">
+                    <span class="thumbtext">Miriam Gonzalez in Playboy</span>
+                  </a>
+                </div>
+              </div>
+            </div>
+          </main>
+        </body>
+        </html>
+        """
+
+        miriam_playboy_gallery_html = """<!doctype html>
+        <html>
+        <head>
+          <title>Miriam Gonzalez - Playboy Gallery - Babepedia</title>
+          <link rel="canonical" href="https://www.babepedia.com/gallery/Miriam_Gonzalez/370020" />
+        </head>
+        <body>
+          <main id="content">
+            <h1>Miriam Gonzalez</h1>
+            <div class="gallerysource">Source: <a href="/site/Playboy">Playboy</a> · <time datetime="2001-03-01">March 2001</time></div>
+            <div id="thumbs">
+              <a href="/galleries/Playboy-MiriamGonzalez/001.png"></a>
+              <a href="/galleries/Playboy-MiriamGonzalez/002.png"></a>
+              <a href="/galleries/Playboy-MiriamGonzalez/003.png"></a>
+            </div>
+          </main>
+        </body>
+        </html>
+        """
+
+        image_payloads = {
+            "https://www.babepedia.com/pics/Miriam_Gonzalez_dup1_low.png": make_png(800, 1200, b"HASH:aaaaaaaaaaaaaaaa:low1"),
+            "https://www.babepedia.com/pics/Miriam_Gonzalez_dup2_high.png": make_png(2000, 3000, b"HASH:bbbbbbbbbbbbbbbb:high2" + b"X" * 512),
+            "https://www.babepedia.com/pics/Miriam_Gonzalez_only_profile.png": make_png(1200, 1800, b"HASH:cccccccccccccccc:uniq3"),
+            "https://www.babepedia.com/galleries/Playboy-MiriamGonzalez/001.png": make_png(1600, 2400, b"HASH:aaaaaaaaaaaaaaaa:high1" + b"Y" * 512),
+            "https://www.babepedia.com/galleries/Playboy-MiriamGonzalez/002.png": make_png(1000, 1500, b"HASH:bbbbbbbbbbbbbbbb:low2"),
+            "https://www.babepedia.com/galleries/Playboy-MiriamGonzalez/003.png": make_png(1800, 2700, b"HASH:dddddddddddddddd:uniq4"),
+        }
+
+        class _DeterministicHashProcessor(MediaProcessor):
+            def probe(self, file_path: Path, media_type: str = "image"):  # type: ignore[override]
+                res = super().probe(file_path, media_type)
+                raw = file_path.read_bytes()
+                m = re.search(rb"HASH:([0-9a-f]{16}):", raw)
+                if m:
+                    res.phash = m.group(1).decode("ascii")
+                return res
+
+        def fake_html_fetch(url: str, headers: dict[str, str]) -> tuple[str, str]:
+            if "/gallery/Miriam_Gonzalez/370020" in url:
+                return miriam_playboy_gallery_html, "https://www.babepedia.com/gallery/Miriam_Gonzalez/370020"
+            return miriam_profile_html, "https://www.babepedia.com/babe/Miriam_Gonzalez"
+
+        def fake_img_fetch(url: str, headers: dict[str, str]) -> tuple[bytes, str]:
+            return image_payloads[url], "image/png"
+
+        runner = DownloadRunner(
+            storage=self.storage,
+            cookies_path=self.config_dir / "cookies.txt",
+            archives_dir=self.storage.cache_dir / "archives",
+            html_fetcher=fake_html_fetch,
+            image_fetcher=fake_img_fetch,
+        )
+        profile = DownloadSourceProfile(
+            slug="babepedia",
+            display_name="Babepedia",
+            domains=["babepedia.com"],
+            max_items=20,
+            sleep_request_sec=0.0,
+            use_archive=False,
+        )
+
+        job = self.jobs_repo.create_job(
+            "download",
+            payload={"url": "https://www.babepedia.com/babe/Miriam_Gonzalez"},
+        )
+        outcome = runner.run(
+            job_id=job["id"],
+            url="https://www.babepedia.com/babe/Miriam_Gonzalez",
+            tool="gallery-dl",
+            profile=profile,
+        )
+        self.assertEqual(outcome.exit_code, 0)
+        self.assertEqual(outcome.downloaded_items, 6)
+
+        person = self.people_repo.create_person(display_name="Miriam Gonzalez")
+        stage1 = Stage1RulesClassifier(self.storage.sources_yaml_path)
+        if not stage1.rules:
+            stage1._rules = [
+                SourceRule(
+                    slug="playboy",
+                    name="Playboy",
+                    category="publication",
+                    priority=100,
+                    domains=["playboy.com"],
+                    keywords=["playboy"],
+                    patterns=[r"\bplayboy\b"],
+                    compiled_patterns=[re.compile(r"\bplayboy\b", re.IGNORECASE)],
+                ),
+            ]
+        staging = StagingPipeline(
+            storage=self.storage,
+            people_repo=self.people_repo,
+            media_repo=self.media_repo,
+            jobs_repo=self.jobs_repo,
+            processor=_DeterministicHashProcessor(self.storage),
+            classifier=ClassificationPipeline(stage1=stage1),
+        )
+
+        summary = asyncio.run(
+            staging.process_job_inbox(
+                job_id=job["id"],
+                submitted_url="https://www.babepedia.com/babe/Miriam_Gonzalez",
+                person_id=int(person["id"]),
+            )
+        )
+        # 4 unique photos remain (3 in Playboy, 1 in Gallery), 0 duplicates left behind:
+        # 1 lower-res duplicate skipped + 1 higher-res duplicate upgraded in-place inside Playboy.
+        self.assertEqual(summary["imported"], 4)
+        self.assertEqual(summary["duplicates_skipped"], 1)
+        self.assertEqual(summary["duplicates_upgraded"], 1)
+        self.assertEqual(summary["duplicates_reassigned"], 0)
+
+        sources = {s["name"]: s["count"] for s in self.people_repo.get_person_sources(int(person["id"]))}
+        self.assertEqual(sources, {"Playboy": 3, "Gallery": 1})
+
+        # Verify dimensions of each surviving photo: both duplicate pairs kept the highest resolution
+        all_items = self.media_repo.list_media_paginated(person_id=int(person["id"]), page=1, page_size=20)["items"]
+        self.assertEqual(len(all_items), 4)
+        by_phash: dict[str, dict[str, Any]] = {}
+        with self.db.connect() as conn:
+            for row in conn.execute(
+                "SELECT m.id, m.phash, m.width, m.height, m.relative_path, s.name AS source_name "
+                "FROM media_items m JOIN sources s ON s.id = m.source_id WHERE m.person_id = ?",
+                (int(person["id"]),),
+            ).fetchall():
+                by_phash[str(row["phash"])] = dict(row)
+
+        # dup1: upgraded from 800x1200 (Gallery) -> 1600x2400 (Playboy)
+        self.assertEqual(by_phash["aaaaaaaaaaaaaaaa"]["source_name"], "Playboy")
+        self.assertEqual((by_phash["aaaaaaaaaaaaaaaa"]["width"], by_phash["aaaaaaaaaaaaaaaa"]["height"]), (1600, 2400))
+        self.assertIn("/Playboy/", by_phash["aaaaaaaaaaaaaaaa"]["relative_path"])
+
+        # dup2: kept higher-res 2000x3000 bytes AND promoted from Gallery -> Playboy
+        self.assertEqual(by_phash["bbbbbbbbbbbbbbbb"]["source_name"], "Playboy")
+        self.assertEqual((by_phash["bbbbbbbbbbbbbbbb"]["width"], by_phash["bbbbbbbbbbbbbbbb"]["height"]), (2000, 3000))
+        self.assertIn("/Playboy/", by_phash["bbbbbbbbbbbbbbbb"]["relative_path"])
+
+        # uniq3: profile-only photo stays in Gallery/Photos/
+        self.assertEqual(by_phash["cccccccccccccccc"]["source_name"], "Gallery")
+        self.assertIn("/Gallery/Photos/", by_phash["cccccccccccccccc"]["relative_path"])
+
+        # uniq4: album-only photo in Playboy/
+        self.assertEqual(by_phash["dddddddddddddddd"]["source_name"], "Playboy")
+        self.assertIn("/Playboy/", by_phash["dddddddddddddddd"]["relative_path"])
+
+    def test_duplicate_arbitration_prefers_older_source_date_and_higher_quality_file(self) -> None:
+        """
+        When the same image arrives from two real sources (e.g. Twitter X and Instagram):
+          - The older posting/metadata date determines the winning source.
+          - The higher-resolution file bytes always survive.
+        """
+        import json
+        import re
+        import struct
+        from app.classifier import ClassificationPipeline, Stage1RulesClassifier
+        from app.classifier.stage1_rules import SourceRule
+        from app.services.staging import StagingPipeline
+
+        def make_png(width: int, height: int, marker: bytes) -> bytes:
+            ihdr = struct.pack(">I4sIIBBBBB", 13, b"IHDR", width, height, 8, 2, 0, 0, 0)
+            return b"\x89PNG\r\n\x1a\n" + ihdr + b"\x00\x00\x00\x00" + marker + (b"\x00" * 128)
+
+        class _DeterministicHashProcessor(MediaProcessor):
+            def probe(self, file_path: Path, media_type: str = "image"):  # type: ignore[override]
+                res = super().probe(file_path, media_type)
+                raw = file_path.read_bytes()
+                m = re.search(rb"HASH:([0-9a-f]{16}):", raw)
+                if m:
+                    res.phash = m.group(1).decode("ascii")
+                return res
+
+        person = self.people_repo.create_person(display_name="Ana de Armas")
+        stage1 = Stage1RulesClassifier(self.storage.sources_yaml_path)
+        if not stage1.rules:
+            stage1._rules = [
+                SourceRule(
+                    slug="instagram",
+                    name="Instagram",
+                    category="social",
+                    priority=70,
+                    domains=["instagram.com"],
+                    keywords=["instagram"],
+                    patterns=[r"\binstagram\b"],
+                    compiled_patterns=[re.compile(r"\binstagram\b", re.IGNORECASE)],
+                ),
+                SourceRule(
+                    slug="twitter_x",
+                    name="Twitter X",
+                    category="social",
+                    priority=65,
+                    domains=["x.com", "twitter.com"],
+                    keywords=["twitter"],
+                    patterns=[r"\btwitter\b"],
+                    compiled_patterns=[re.compile(r"\btwitter\b", re.IGNORECASE)],
+                ),
+            ]
+        staging = StagingPipeline(
+            storage=self.storage,
+            people_repo=self.people_repo,
+            media_repo=self.media_repo,
+            jobs_repo=self.jobs_repo,
+            processor=_DeterministicHashProcessor(self.storage),
+            classifier=ClassificationPipeline(stage1=stage1),
+        )
+
+        # Job 1: Newer Twitter X repost arrives first (2024-05-10), lower res 900x1200
+        job1 = self.jobs_repo.create_job("download", payload={"url": "https://x.com/example/status/1"})
+        inbox1 = self.storage.resolve_inbox_job_dir(job1["id"])
+        inbox1.mkdir(parents=True, exist_ok=True)
+        img1 = inbox1 / "tweet_img.png"
+        img1.write_bytes(make_png(900, 1200, b"HASH:1122334455667788:twitter"))
+        (inbox1 / "tweet_img.png.json").write_text(
+            json.dumps(
+                {
+                    "webpage_url": "https://x.com/example/status/1",
+                    "date": "2024-05-10T18:00:00Z",
+                    "title": "Beach photo",
+                }
+            ),
+            encoding="utf-8",
+        )
+        res1 = asyncio.run(
+            staging.process_job_inbox(
+                job_id=job1["id"],
+                submitted_url="https://x.com/example/status/1",
+                person_id=int(person["id"]),
+            )
+        )
+        self.assertEqual(res1["imported"], 1)
+
+        # Job 2: Older original Instagram post arrives later (2024-05-02), higher res 1800x2400
+        job2 = self.jobs_repo.create_job("download", payload={"url": "https://www.instagram.com/p/orig1/"})
+        inbox2 = self.storage.resolve_inbox_job_dir(job2["id"])
+        inbox2.mkdir(parents=True, exist_ok=True)
+        img2 = inbox2 / "ig_orig.png"
+        img2.write_bytes(make_png(1800, 2400, b"HASH:1122334455667788:instagram" + b"Z" * 256))
+        (inbox2 / "ig_orig.png.json").write_text(
+            json.dumps(
+                {
+                    "webpage_url": "https://www.instagram.com/p/orig1/",
+                    "date": "2024-05-02T10:00:00Z",
+                    "title": "Original IG post",
+                }
+            ),
+            encoding="utf-8",
+        )
+        res2 = asyncio.run(
+            staging.process_job_inbox(
+                job_id=job2["id"],
+                submitted_url="https://www.instagram.com/p/orig1/",
+                person_id=int(person["id"]),
+            )
+        )
+        self.assertEqual(res2["imported"], 0)
+        self.assertEqual(res2["duplicates_upgraded"], 1)
+        self.assertEqual(res2["duplicates_reassigned"], 1)
+
+        # Job 3: Even newer Twitter X repost (2024-06-01), lower res 720x960 -> must NOT overwrite Instagram
+        job3 = self.jobs_repo.create_job("download", payload={"url": "https://x.com/example/status/2"})
+        inbox3 = self.storage.resolve_inbox_job_dir(job3["id"])
+        inbox3.mkdir(parents=True, exist_ok=True)
+        img3 = inbox3 / "tweet_repost.png"
+        img3.write_bytes(make_png(720, 960, b"HASH:1122334455667788:repost"))
+        (inbox3 / "tweet_repost.png.json").write_text(
+            json.dumps(
+                {
+                    "webpage_url": "https://x.com/example/status/2",
+                    "date": "2024-06-01T12:00:00Z",
+                    "title": "Later repost",
+                }
+            ),
+            encoding="utf-8",
+        )
+        res3 = asyncio.run(
+            staging.process_job_inbox(
+                job_id=job3["id"],
+                submitted_url="https://x.com/example/status/2",
+                person_id=int(person["id"]),
+            )
+        )
+        self.assertEqual(res3["imported"], 0)
+        self.assertEqual(res3["duplicates_upgraded"], 0)
+        self.assertEqual(res3["duplicates_reassigned"], 0)
+
+        # Final library state: 1 item, in Instagram (older date), 1800x2400 (highest quality), date 2024-05-02
+        items = self.media_repo.list_media_paginated(person_id=int(person["id"]), page=1, page_size=10)["items"]
+        self.assertEqual(len(items), 1)
+        item = items[0]
+        self.assertEqual(item["source_name"], "Instagram")
+        self.assertEqual((item["width"], item["height"]), (1800, 2400))
+        self.assertTrue(str(item["captured_date"]).startswith("2024-05-02"))
 
 
 if __name__ == "__main__":

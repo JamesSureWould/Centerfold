@@ -256,15 +256,9 @@ export function MediaCardFeed({
             <header className="flex items-center justify-between gap-3 border-b border-zinc-800/60 px-4 py-3 sm:px-5">
               <div className="flex min-w-0 items-center gap-2 text-xs text-zinc-300">
                 <Film className="h-4 w-4 shrink-0 text-rose-500" />
-                <span className="font-semibold text-rose-300">Stash Scene</span>
-                {scene.studio_name && (
-                  <>
-                    <span className="text-zinc-600" aria-hidden="true">
-                      ·
-                    </span>
-                    <span className="truncate text-[#D6B46C]">{scene.studio_name}</span>
-                  </>
-                )}
+                <span className="truncate font-semibold text-[#D6B46C]">
+                  {(scene.source_name || scene.studio_name || 'Gallery').trim() || 'Gallery'}
+                </span>
                 {scene.date && (
                   <>
                     <span className="text-zinc-600" aria-hidden="true">

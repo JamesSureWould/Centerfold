@@ -762,14 +762,94 @@ def extract_profile_gallery_page_urls(
     return gallery_pages
 
 
-def extract_gallery_page_images(
+_GALLERY_SOURCE_LABEL_RE = re.compile(
+    r"(?i)\b(?:source|site|website|studio|magazine|publication|published\s+by|courtesy\s+of|credit|from)\s*[:\-]?\s*([A-Za-z0-9][A-Za-z0-9&'.\- ]{1,55})"
+)
+_GALLERY_ISO_DATE_RE = re.compile(r"\b((?:19|20)\d{2})-(\d{2})-(\d{2})\b")
+_GALLERY_MONTH_YEAR_RE = re.compile(
+    r"\b(january|february|march|april|may|june|july|august|september|october|november|december)\s+((?:19|20)\d{2})\b",
+    re.IGNORECASE,
+)
+_GALLERY_SOURCE_NOISE = frozenset({
+    "babepedia",
+    "babepedia.com",
+    "gallery",
+    "galleries",
+    "photo",
+    "photos",
+    "pics",
+    "pictures",
+    "images",
+    "unknown",
+    "none",
+    "n/a",
+    "na",
+    "more",
+    "home",
+    "next",
+    "previous",
+    "prev",
+    "back",
+    "view",
+    "download",
+    "featuring",
+    "various",
+    "user uploads",
+    "user-uploads",
+})
+
+
+def _clean_babepedia_gallery_source(raw: str | None, person_name: str | None = None) -> str | None:
+    if not raw:
+        return None
+    text = re.sub(r"\s+", " ", raw).strip(" -–—|:;,./()[]\"'")
+    # Stop before common trailing metadata separators (e.g. "Playboy - 16 photos" or "Playboy | Added 2021")
+    text = re.split(r"\s*(?:\||—|–|\b(?:added|posted|updated|featuring|photos?|pics?|images?)\b)\s*", text, maxsplit=1, flags=re.IGNORECASE)[0]
+    text = text.strip(" -–—|:;,./()[]\"'")
+    text = re.sub(r"(?i)\.(?:com|net|org|tv|co\.uk)$", "", text).strip()
+    if len(text) < 2 or len(text) > 60:
+        return None
+    low = text.lower()
+    if low in _GALLERY_SOURCE_NOISE:
+        return None
+    if person_name and low == person_name.strip().lower():
+        return None
+    # Reject bare dates/numbers
+    if re.fullmatch(r"[\d\W]+", text):
+        return None
+    return text
+
+
+def _extract_gallery_date_hint(text: str | None) -> str | None:
+    if not text:
+        return None
+    iso = _GALLERY_ISO_DATE_RE.search(text)
+    if iso:
+        y, mo, d = int(iso.group(1)), int(iso.group(2)), int(iso.group(3))
+        if 1 <= mo <= 12 and 1 <= d <= 31:
+            return f"{y:04d}-{mo:02d}-{d:02d}T00:00:00Z"
+    my = _GALLERY_MONTH_YEAR_RE.search(text)
+    if my:
+        mo_num = _MONTH_MAP.get(my.group(1).lower())
+        y_num = int(my.group(2))
+        if mo_num:
+            return f"{y_num:04d}-{mo_num:02d}-01T00:00:00Z"
+    return None
+
+
+def extract_gallery_page_details(
     html: str,
     *,
     final_url: str | None = None,
-) -> tuple[str | None, str | None, list[str], list[str]]:
+) -> dict[str, Any]:
     """
-    Parse a Babepedia sub-gallery page (/gallery/<Slug>/<id>) and return:
-      (person_name, gallery_title, full_res_image_urls, pagination_page_urls)
+    Parse a Babepedia sub-gallery page (/gallery/<Slug>/<id>) and return structured details:
+      - person_name: str | None
+      - gallery_title: str | None
+      - gallery_source: str | None (explicit publication/studio/site credit such as 'Playboy')
+      - gallery_date: str | None (ISO-8601 UTC date hint if present)
+      - image_urls: list[str]
+      - next_pages: list[str]
     """
     soup = _make_soup(html)
     gallery_box = soup.select_one("#gallery") or soup.select_one("main#content") or soup
@@ -789,6 +869,82 @@ def extract_gallery_page_images(
         parts = [p for p in urlparse(final_url).path.split("/") if p]
         if len(parts) >= 2 and parts[0].lower() == "gallery":
             person_name = unquote(parts[1]).replace("_", " ").strip() or None
+
+    # Extract explicit gallery source / publication / studio credit if present on the gallery page
+    gallery_source: str | None = None
+    source_link_selectors = (
+        'a[href^="/site/"]',
+        'a[href^="/sites/"]',
+        'a[href^="/website/"]',
+        'a[href^="/websites/"]',
+        'a[href^="/studio/"]',
+        'a[href^="/studios/"]',
+        'a[href^="/magazine/"]',
+        'a[href^="/magazines/"]',
+        'a[href^="/source/"]',
+        'a[href^="/galleries/site/"]',
+        ".gallerysource a",
+        ".gallery-source a",
+        ".source a",
+        "a.source",
+        "h2.source a",
+        "h3.source a",
+        ".galleryinfo a",
+    )
+    for sel in source_link_selectors:
+        for anchor in gallery_box.select(sel):
+            if _is_excluded_thumbshot(anchor, exclude_more_like=True):
+                continue
+            href = str(anchor.get("href") or "").strip().lower()
+            if href.startswith(("/babe/", "/gallery/", "/pics/", "/galleries/")):
+                continue
+            cand = _clean_babepedia_gallery_source(anchor.get_text(" ", strip=True), person_name)
+            if cand:
+                gallery_source = cand
+                break
+        if gallery_source:
+            break
+
+    if not gallery_source:
+        for sel in (
+            ".gallerysource",
+            ".gallery-source",
+            ".source",
+            ".galleryinfo",
+            ".gallery-meta",
+            ".gallerydetails",
+            "h2",
+            "h3",
+            "p",
+            "span",
+        ):
+            for el in gallery_box.select(sel):
+                if _is_excluded_thumbshot(el, exclude_more_like=True):
+                    continue
+                txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
+                if not txt or len(txt) > 220:
+                    continue
+                m = _GALLERY_SOURCE_LABEL_RE.search(txt)
+                if m:
+                    cand = _clean_babepedia_gallery_source(m.group(1), person_name)
+                    if cand:
+                        gallery_source = cand
+                        break
+            if gallery_source:
+                break
+
+    # Extract optional date hint from <time> or gallery metadata/title
+    gallery_date: str | None = None
+    time_el = gallery_box.select_one("time[datetime]")
+    if time_el is not None:
+        gallery_date = _extract_gallery_date_hint(str(time_el.get("datetime") or ""))
+    if not gallery_date:
+        for sel in (".galleryinfo", ".gallery-meta", ".gallerydetails", "h1", "h2", "p"):
+            el = gallery_box.select_one(sel)
+            if el is not None:
+                gallery_date = _extract_gallery_date_hint(el.get_text(" ", strip=True))
+                if gallery_date:
+                    break
 
     image_urls: list[str] = []
     seen_imgs: set[str] = set()
@@ -838,7 +994,32 @@ def extract_gallery_page_images(
             seen_pages.add(key)
             next_pages.append(normalized)
 
-    return person_name, gallery_title, image_urls, next_pages
+    return {
+        "person_name": person_name,
+        "gallery_title": gallery_title,
+        "gallery_source": gallery_source,
+        "gallery_date": gallery_date,
+        "image_urls": image_urls,
+        "next_pages": next_pages,
+    }
+
+
+def extract_gallery_page_images(
+    html: str,
+    *,
+    final_url: str | None = None,
+) -> tuple[str | None, str | None, list[str], list[str]]:
+    """
+    Parse a Babepedia sub-gallery page (/gallery/<Slug>/<id>) and return:
+      (person_name, gallery_title, full_res_image_urls, pagination_page_urls)
+    """
+    details = extract_gallery_page_details(html, final_url=final_url)
+    return (
+        details["person_name"],
+        details["gallery_title"],
+        details["image_urls"],
+        details["next_pages"],
+    )
 
 
 def extract_profile_gallery_urls(

@@ -207,7 +207,31 @@ class TestStashIntegration(unittest.TestCase):
                                         "stream": "http://stash.local:9999/scene/9001/stream",
                                     },
                                     "tags": [{"id": "1", "name": "4K"}, {"id": "2", "name": "Glamour"}],
-                                }
+                                },
+                                {
+                                    "id": "9002",
+                                    "title": "Behind The Scenes Clip",
+                                    "date": "2024-06-18",
+                                    "rating100": None,
+                                    "organized": False,
+                                    "studio": None,
+                                    "files": [
+                                        {
+                                            "path": "/scenes/bts.mp4",
+                                            "duration": 120.0,
+                                            "width": 1920,
+                                            "height": 1080,
+                                            "video_codec": "h264",
+                                            "size": 22334455,
+                                        }
+                                    ],
+                                    "paths": {
+                                        "screenshot": "http://stash.local:9999/scene/9002/screenshot",
+                                        "preview": None,
+                                        "stream": "http://stash.local:9999/scene/9002/stream",
+                                    },
+                                    "tags": [],
+                                },
                             ],
                         }
                     }
@@ -227,9 +251,15 @@ class TestStashIntegration(unittest.TestCase):
         self.assertEqual(scene["id"], "9001")
         self.assertEqual(scene["resolution"], "4K")
         self.assertEqual(scene["studio_name"], "Vixen")
+        self.assertEqual(scene["source_name"], "Vixen")
         self.assertEqual(scene["screenshot_url"], "/api/v1/integrations/stash/media/9001/screenshot")
         self.assertEqual(scene["stream_url"], "/api/v1/integrations/stash/media/9001/stream")
         self.assertEqual(scene["stash_url"], "http://stash.local:9999/scenes/9001")
+
+        # Scenes without a Stash studio default to Gallery instead of "Stash"
+        scene2 = payload["scenes"][1]
+        self.assertIsNone(scene2["studio_name"])
+        self.assertEqual(scene2["source_name"], "Gallery")
 
         # Verify stash_id was persisted in SQLite person_external_ids
         reloaded = self.people_repo.get_person(person["id"])

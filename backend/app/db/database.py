@@ -114,6 +114,23 @@ class Database:
             existing_versions.add("006_rename_general_to_gallery")
             applied_now.append("006_rename_general_to_gallery")
 
+        # Safe, idempotent migration: add 64-bit perceptual hash column for visual duplicate quality/source arbitration.
+        media_cols = self._table_columns(conn, "media_items")
+        if media_cols:
+            if "phash" not in media_cols:
+                conn.execute("ALTER TABLE media_items ADD COLUMN phash TEXT")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_media_person_phash ON media_items(person_id, phash)"
+            )
+
+        if "007_media_phash" not in existing_versions:
+            conn.execute(
+                "INSERT OR IGNORE INTO schema_migrations (version) VALUES (?)",
+                ("007_media_phash",),
+            )
+            existing_versions.add("007_media_phash")
+            applied_now.append("007_media_phash")
+
     def run_migrations(self, migrations_dir: Path = MIGRATIONS_DIR) -> list[str]:
         """Apply any pending numbered *.sql migrations atomically and return applied versions."""
         applied_now: list[str] = []

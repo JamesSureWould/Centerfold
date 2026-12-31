@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import shutil
+import struct
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -80,12 +81,103 @@ class MediaProbeResult:
     fps: float | None = None
     is_animated: bool = False
     captured_date: str | None = None
+    phash: str | None = None
 
 
 @dataclass(slots=True)
 class CacheGenerationResult:
     thumb_rel_path: str | None = None
     preview_rel_path: str | None = None
+
+
+def phash_hamming_distance(hash_a: str | None, hash_b: str | None) -> int:
+    """Compute bitwise Hamming distance between two 16-char hex 64-bit perceptual hashes."""
+    if not hash_a or not hash_b:
+        return 64
+    try:
+        return (int(hash_a.strip(), 16) ^ int(hash_b.strip(), 16)).bit_count()
+    except ValueError:
+        return 64
+
+
+def media_quality_score(
+    width: int | None,
+    height: int | None,
+    file_size: int | None,
+) -> tuple[int, int]:
+    """
+    Rank media file quality deterministically:
+      1. Pixel count (width * height) — higher resolution always wins
+      2. File size in bytes — tie-breaker favoring higher bitrate / less lossy compression
+    """
+    w = int(width) if width and int(width) > 0 else 0
+    h = int(height) if height and int(height) > 0 else 0
+    size = int(file_size) if file_size and int(file_size) > 0 else 0
+    return (w * h, size)
+
+
+def _compute_pil_dhash(img: Any) -> str | None:
+    """Compute a 64-bit difference hash (9x8 grayscale horizontal gradient) using Pillow."""
+    if Image is None:
+        return None
+    try:
+        gray = img.convert("L").resize((9, 8), Image.Resampling.LANCZOS)
+        pixels = list(gray.getdata())
+        if len(pixels) != 72:
+            return None
+        bits = 0
+        for row in range(8):
+            offset = row * 9
+            for col in range(8):
+                bits = (bits << 1) | (1 if pixels[offset + col] > pixels[offset + col + 1] else 0)
+        return f"{bits:016x}"
+    except Exception:
+        return None
+
+
+def _probe_image_dimensions_stdlib(file_path: Path) -> tuple[int | None, int | None]:
+    """Minimal pure-Python PNG/GIF/JPEG SOF header parser used only when Pillow is unavailable."""
+    try:
+        with file_path.open("rb") as fh:
+            head = fh.read(32)
+            if len(head) >= 24 and head[:8] == b"\x89PNG\r\n\x1a\n":
+                w, h = struct.unpack(">II", head[16:24])
+                return (int(w), int(h)) if w > 0 and h > 0 else (None, None)
+            if len(head) >= 10 and head[:6] in (b"GIF87a", b"GIF89a"):
+                w, h = struct.unpack("<HH", head[6:10])
+                return (int(w), int(h)) if w > 0 and h > 0 else (None, None)
+            if len(head) >= 2 and head[:2] == b"\xff\xd8":
+                fh.seek(2)
+                while True:
+                    marker_prefix = fh.read(1)
+                    if not marker_prefix:
+                        break
+                    if marker_prefix != b"\xff":
+                        continue
+                    marker = fh.read(1)
+                    while marker == b"\xff":
+                        marker = fh.read(1)
+                    if not marker:
+                        break
+                    m = marker[0]
+                    if m in (0xD8, 0xD9, 0x01) or (0xD0 <= m <= 0xD7):
+                        continue
+                    seg_len_bytes = fh.read(2)
+                    if len(seg_len_bytes) < 2:
+                        break
+                    seg_len = struct.unpack(">H", seg_len_bytes)[0]
+                    if seg_len < 2:
+                        break
+                    if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+                        sof = fh.read(5)
+                        if len(sof) == 5:
+                            h, w = struct.unpack(">HH", sof[1:5])
+                            return (int(w), int(h)) if w > 0 and h > 0 else (None, None)
+                        break
+                    fh.seek(seg_len - 2, 1)
+    except OSError:
+        return None, None
+    return None, None
 
 
 def _parse_rate(rate_str: str | None) -> float | None:
@@ -131,7 +223,8 @@ class MediaProcessor:
 
     def _probe_image(self, file_path: Path) -> MediaProbeResult:
         if Image is None:
-            return MediaProbeResult()
+            w, h = _probe_image_dimensions_stdlib(file_path)
+            return MediaProbeResult(width=w, height=h)
         try:
             with Image.open(file_path) as img:
                 is_animated = bool(getattr(img, "is_animated", False))
@@ -156,6 +249,7 @@ class MediaProcessor:
 
                 transposed = ImageOps.exif_transpose(img) if ImageOps is not None and not is_animated else img
                 width, height = transposed.size
+                phash = _compute_pil_dhash(transposed) if not is_animated else None
                 return MediaProbeResult(
                     width=int(width),
                     height=int(height),
@@ -163,6 +257,7 @@ class MediaProcessor:
                     fps=None,
                     is_animated=is_animated,
                     captured_date=captured_date,
+                    phash=phash,
                 )
         except Exception as exc:
             logger.warning("Pillow probe failed for %s: %s", file_path.name, exc)

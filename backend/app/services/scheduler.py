@@ -7,6 +7,7 @@ import logging
 from typing import Any
 from urllib.parse import urlparse
 
+from app.classifier.stage1_rules import is_aggregator_source_name
 from app.db.repositories import PeopleRepository, ScheduleRepository
 from app.services.download_profiles import DownloadProfilesStore
 from app.services.downloader import ToolChoice, validate_download_url
@@ -115,6 +116,9 @@ class DownloadScheduler:
             targets: list[dict[str, Any]] = []
             person_id = schedule.get("person_id")
             person_name = schedule.get("person_name")
+            effective_override = (
+                None if (not source_slug or is_aggregator_source_name(source_slug)) else source_slug
+            )
             for u in explicit_urls:
                 clean_url, _ = validate_download_url(u)
                 targets.append(
@@ -122,7 +126,7 @@ class DownloadScheduler:
                         "url": clean_url,
                         "person_id": person_id,
                         "person_name": person_name,
-                        "source_override": source_slug,
+                        "source_override": effective_override,
                     }
                 )
             return targets
@@ -191,12 +195,16 @@ class DownloadScheduler:
             if detected.url in seen:
                 continue
             seen.add(detected.url)
+            raw_override = source_slug or detected.source_slug
+            effective_override = (
+                None if (not raw_override or is_aggregator_source_name(raw_override)) else raw_override
+            )
             targets.append(
                 {
                     "url": detected.url,
                     "person_id": int(person["id"]),
                     "person_name": str(person["display_name"]),
-                    "source_override": source_slug or detected.source_slug,
+                    "source_override": effective_override,
                 }
             )
         return targets

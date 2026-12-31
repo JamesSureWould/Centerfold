@@ -536,7 +536,7 @@ class DiscoveryService:
                 urls=[babepedia_pull_url],
                 person_id=int(person["id"]),
                 person_name=str(person["display_name"]),
-                source_override="Babepedia",
+                source_override=None,
                 tool="gallery-dl",
             )
             queued_jobs.extend(babe_jobs)
@@ -969,7 +969,7 @@ class DiscoveryService:
                     urls=[safe_babe_url],
                     person_id=int(person["id"]),
                     person_name=str(person["display_name"]),
-                    source_override="Babepedia",
+                    source_override=None,
                     tool="gallery-dl",
                     max_items=babepedia_max_items if (babepedia_max_items and babepedia_max_items > 0) else None,
                 )
